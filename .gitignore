@@ -1,0 +1,6 @@
+# 本机工具状态
+.unipi/
+
+# FreeCAD 自动备份
+*.FCBak
+*.FCStd[0-9]*
