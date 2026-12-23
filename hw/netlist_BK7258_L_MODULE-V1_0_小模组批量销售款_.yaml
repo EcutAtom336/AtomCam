@@ -1,0 +1,1214 @@
+schema_version: "1.4"
+
+circuit:
+  name: "BK7258_L_MODULE-V1.0(小模组批量销售款）"
+  id: "EXPORTED_CIRCUIT"
+
+  components:
+    - id: "C1"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "10uF"
+        tolerance: "±20%"
+        voltage_rated: "10V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "C10"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "100nF"
+        tolerance: "±10%"
+        voltage_rated: "25V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "C11"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "2.2uF"
+        tolerance: "±10%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C12"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "100nF"
+        tolerance: "±10%"
+        voltage_rated: "25V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "C13"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "2.2uF"
+        tolerance: "±10%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C14"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "100nF"
+        tolerance: "±10%"
+        voltage_rated: "25V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "C17"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "1.5pF"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+        voltage_rating: "50V"
+
+    - id: "C18"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "1.2pF"
+        voltage_rated: "50V"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+
+    - id: "C19"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "NC"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+        voltage_rating: "50V"
+
+    - id: "C2"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "4.7uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C21"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "8pF"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+        voltage_rating: "25V"
+
+    - id: "C22"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "8pF"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+        voltage_rating: "25V"
+
+    - id: "C23"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "NC"
+        temperature_coefficient: "C0G"
+        pcb_layer: "Default"
+        voltage_rating: "50V"
+
+    - id: "C3"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "4.7uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C4"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "4.7uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C5"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "100nF"
+        tolerance: "±10%"
+        voltage_rated: "25V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "C6"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "1uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C7"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "1uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C8"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "1uF"
+        tolerance: "±20%"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+        voltage_rating: "10V"
+
+    - id: "C9"
+      type: "Capacitor"
+      model: "libraries:passive/Capacitor"
+      params:
+        value: "100nF"
+        tolerance: "±10%"
+        voltage_rated: "25V"
+        temperature_coefficient: "X5R"
+        pcb_layer: "Default"
+
+    - id: "CRYSTAL1"
+      type: "Component"
+      params:
+        value: "26MHz"
+        pcb_layer: "Default"
+        type: "贴片晶振"
+        normal_temperature_frequency_tolerance: "±10ppm"
+        load_capacitance: "8pF"
+        frequency_stability: "±30ppm"
+        equivalent_series_resistanceesr: "60Ω"
+        operating_temperature: "-40℃~+85℃"
+
+    - id: "D1"
+      type: "ESD_Protection"
+      params:
+        value: "ESDA05CP-ES"
+        pcb_layer: "Default"
+        polarity: "双向"
+        reverse_stand_off_voltage_vrwm: "5V"
+        clamping_voltage: "10V"
+        peak_pulse_current_ipp: "6A"
+        peak_pulse_power_dissipation_ppp: "60W"
+        voltage_breakdown: "6V"
+        reverse_leakage_current_ir: "1uA"
+        number_of_channels: "单路"
+        operating_temperature: "-"
+        level_of_protection: "IEC 61000-4-2"
+        type: "ESD"
+        junction_capacitance: "10pF"
+
+    - id: "D2"
+      type: "Zener_Diode"
+      params:
+        value: "BZT52C5V1S"
+        pcb_layer: "Default"
+        diode_configuration: "独立式"
+        zener_voltagenom: "5.1V"
+        reverse_leakage_current_ir: "2uA"
+        zener_voltagerange: "4.8V~5.4V"
+        pd_power_dissipation: "200mW"
+        impedancezzt: "60Ω"
+        impedancezzk: "480Ω"
+        operating_junction_temperature_range: "-55℃~+150℃"
+
+    - id: "D3"
+      type: "TVS_Diode"
+      params:
+        value: "ULC0342P"
+        pcb_layer: "Default"
+        reverse_stand_off_voltage_vrwm: "3.3V"
+        peak_pulse_power_dissipation_ppp: "50W@8/20us"
+        reverse_leakage_current_ir: "200nA"
+        type: "TVS"
+        polarity: "双向"
+        voltage_breakdown: "3.5V"
+        number_of_channels: "单路"
+        level_of_protection: "IEC 61000-4-5"
+        junction_capacitance: "0.6pF"
+
+    - id: "L1"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "4.7uH"
+        tolerance: "±20%"
+        current_rating: "700mA"
+        pcb_layer: "Default"
+        dc_resistancedcr: "400mΩ"
+        type: "磁胶屏蔽电感"
+
+    - id: "L2"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "4.7uH"
+        tolerance: "±20%"
+        current_rating: "700mA"
+        pcb_layer: "Default"
+        dc_resistancedcr: "400mΩ"
+        type: "磁胶屏蔽电感"
+
+    - id: "L3"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "4.3nH"
+        tolerance: "±3%"
+        pcb_layer: "Default"
+        rated_current: "350mA"
+        dc_resistance_dcr: "400mΩ"
+        q_freq: "14@500MHz"
+        frequency_self_resonant: "5.3GHz"
+        ratings: "-"
+        saturation_current_isat: "-"
+        type: "厚膜电感"
+
+    - id: "L4"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "3.3nH"
+        tolerance: "-"
+        pcb_layer: "Default"
+        rated_current: "450mA"
+        current_saturation_isat: "-"
+        dc_resistance_dcr: "250mΩ"
+        q_freq: "14@500MHz"
+        frequency_self_resonant: "8GHz"
+        ratings: "-"
+
+    - id: "L5"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "0Ω"
+        tolerance: "±1%"
+        temperature_coefficient: "-"
+        pcb_layer: "Default"
+        type: "厚膜电阻"
+        powerwatts: "50mW"
+        voltage_supplymax: "25V"
+        operating_temperature: "-55℃~+155℃"
+
+    - id: "L6"
+      type: "Inductor"
+      model: "libraries:passive/Inductor"
+      params:
+        value: "0Ω"
+        tolerance: "±1%"
+        temperature_coefficient: "-"
+        pcb_layer: "Default"
+        type: "厚膜电阻"
+        powerwatts: "50mW"
+        voltage_supplymax: "25V"
+        operating_temperature: "-55℃~+155℃"
+
+    - id: "R2"
+      type: "Resistor"
+      model: "libraries:passive/Resistor"
+      params:
+        value: "0Ω"
+        tolerance: "±1%"
+        temperature_coefficient: "-"
+        pcb_layer: "Default"
+        type: "厚膜电阻"
+        powerwatts: "50mW"
+        voltage_supplymax: "25V"
+        operating_temperature: "-55℃~+155℃"
+
+    - id: "R3"
+      type: "Resistor"
+      model: "libraries:passive/Resistor"
+      params:
+        value: "10kΩ"
+        tolerance: "±1%"
+        temperature_coefficient: "±200ppm/℃"
+        pcb_layer: "Default"
+        type: "厚膜电阻"
+        powerwatts: "50mW"
+        overload_voltage_max: "25V"
+        operating_temperature_range: "-55℃~+155℃"
+
+    - id: "R4"
+      type: "Resistor"
+      model: "libraries:passive/Resistor"
+      params:
+        value: "3.9Ω"
+        tolerance: "±1%"
+        temperature_coefficient: "-100ppm/℃~+350ppm/℃"
+        pcb_layer: "Default"
+        type: "厚膜电阻"
+        powerwatts: "50mW"
+        overload_voltage_max: "25V"
+        operating_temperature_range: "-55℃~+155℃"
+
+    - id: "RF_CON"
+      type: "Component"
+      params:
+        value: "RF_TEST"
+        pcb_layer: "Default"
+
+    - id: "T1"
+      type: "Transformer"
+      params:
+        value: "RF_TP"
+        pcb_layer: "Default"
+        id: "$1I1792"
+
+    - id: "U1"
+      type: "MCU"
+      params:
+        value: "BK7258QN88616"
+        pcb_layer: "Default"
+
+    - id: "U6"
+      type: "IC"
+      params:
+        value: "BK7258_MODULE_Littele"
+        pcb_layer: "Default"
+        relevance: "[]"
+        id: "$2I1064"
+
+  nets:
+    - name: "ANT"
+      type: "rf"
+      connections:
+        - component: "C17"
+          pin: "2"
+        - component: "L4"
+          pin: "2"
+        - component: "U1"
+          pin: "ANT"
+
+    - name: "AUDLN"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "AUDLN"
+        - component: "U6"
+          pin: "P9"
+
+    - name: "AUDLP"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "AUDLP"
+        - component: "U6"
+          pin: "P8"
+
+    - name: "CEN"
+      type: "signal"
+      connections:
+        - component: "R2"
+          pin: "1"
+        - component: "U6"
+          pin: "CEN"
+
+    - name: "GND"
+      type: "ground"
+      connections:
+        - component: "C1"
+          pin: "1"
+        - component: "C10"
+          pin: "1"
+        - component: "C11"
+          pin: "1"
+        - component: "C12"
+          pin: "1"
+        - component: "C13"
+          pin: "1"
+        - component: "C14"
+          pin: "2"
+        - component: "C17"
+          pin: "1"
+        - component: "C18"
+          pin: "1"
+        - component: "C19"
+          pin: "1"
+        - component: "C2"
+          pin: "1"
+        - component: "C21"
+          pin: "2"
+        - component: "C22"
+          pin: "2"
+        - component: "C23"
+          pin: "1"
+        - component: "C3"
+          pin: "1"
+        - component: "C4"
+          pin: "1"
+        - component: "C5"
+          pin: "1"
+        - component: "C6"
+          pin: "1"
+        - component: "C7"
+          pin: "1"
+        - component: "C8"
+          pin: "2"
+        - component: "C9"
+          pin: "1"
+        - component: "CRYSTAL1"
+          pin: "GND"
+        - component: "CRYSTAL1"
+          pin: "GND"
+        - component: "D1"
+          pin: "1"
+        - component: "D2"
+          pin: "A"
+        - component: "D3"
+          pin: "2"
+        - component: "RF_CON"
+          pin: "GND"
+        - component: "T1"
+          pin: "2"
+        - component: "U1"
+          pin: "GND"
+        - component: "U1"
+          pin: "GND"
+        - component: "U1"
+          pin: "GND_DCDC"
+        - component: "U1"
+          pin: "GND_SLUG"
+        - component: "U6"
+          pin: "44"
+        - component: "U6"
+          pin: "59"
+        - component: "U6"
+          pin: "64"
+        - component: "U6"
+          pin: "68"
+        - component: "U6"
+          pin: "75"
+        - component: "U6"
+          pin: "GND"
+        - component: "U6"
+          pin: "GND"
+
+    - name: "MICBIAS"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "MICBIAS"
+        - component: "U6"
+          pin: "MICN2"
+
+    - name: "MICN1"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "MICN1"
+        - component: "U6"
+          pin: "AUDLP"
+
+    - name: "MICN2"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "MICN2"
+        - component: "U6"
+          pin: "MICN1"
+
+    - name: "MICP1"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "MICP1"
+        - component: "U6"
+          pin: "AUDLN"
+
+    - name: "MICP2"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "MICP2"
+        - component: "U6"
+          pin: "MICP1"
+
+    - name: "P0"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P0/1TX/1SCL/ADC12"
+        - component: "U6"
+          pin: "P0"
+
+    - name: "P1"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P1/1RX/1SDA/ADC13"
+        - component: "U6"
+          pin: "P1"
+
+    - name: "P12"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P12/0RTS/TS0/ADC14"
+        - component: "U6"
+          pin: "69"
+
+    - name: "P13"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P13/0CTS/TS1/ADC15"
+        - component: "U6"
+          pin: "70"
+
+    - name: "P14"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P14/SD_CLK/0SCK/1SCL/DCLK/D15"
+        - component: "U6"
+          pin: "P41"
+
+    - name: "P15"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P15/SD_CMD/0CSN/1SDA/DISP/D14"
+        - component: "U6"
+          pin: "P40"
+
+    - name: "P16"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P16/SD_D0/0MOSI/DE/D13"
+        - component: "U6"
+          pin: "P14"
+
+    - name: "P17"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P17/SD_D1/0MISO/RGB_HSYNC/D12"
+        - component: "U6"
+          pin: "P15"
+
+    - name: "P18"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P18/SD_D2/PWM0_0/RGB_VSYNC/D11"
+        - component: "U6"
+          pin: "P16"
+
+    - name: "P19"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P19/SD_D3/PWM0_1/R7/D10"
+        - component: "U6"
+          pin: "P17"
+
+    - name: "P2"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P2/1SCK/SD_CLK/1QSCK"
+        - component: "U6"
+          pin: "P2"
+
+    - name: "P20"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P20/0SCL/SWCLK/R6/D9"
+        - component: "U6"
+          pin: "P20"
+
+    - name: "P21"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P21/0SDA/SWDIO/ADC6/R5/D8"
+        - component: "U6"
+          pin: "P21"
+
+    - name: "P22"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P22/PWM0_2/ADC5/0QSCK/R4/CSX"
+        - component: "U6"
+          pin: "P23"
+
+    - name: "P23"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P23/PWM0_3/ADC3/0QCS/R3/RST"
+        - component: "U6"
+          pin: "P24"
+
+    - name: "P24"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P24/PWM0_4/ADC2/0QIO0/G7/RSX"
+        - component: "U6"
+          pin: "P28"
+
+    - name: "P25"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P25/PWM0_5/ADC1/0QIO1/G6/WRX"
+        - component: "U6"
+          pin: "P7"
+
+    - name: "P26"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P26/TXEN/0QIO2/G5/RDX"
+        - component: "U6"
+          pin: "47"
+
+    - name: "P27"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P27/DVP_MCLK/0QIO3/ENET_INT"
+        - component: "U6"
+          pin: "51"
+
+    - name: "P28"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P28/RXEN/I2S_MCLK/ADC4/TS2"
+        - component: "U6"
+          pin: "P6"
+
+    - name: "P29"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P29/DVP_PCLK/TS3/ENET_MDC"
+        - component: "U6"
+          pin: "57"
+
+    - name: "P3"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P3/1CSN/SD_CMD/1QCS"
+        - component: "U6"
+          pin: "P3"
+
+    - name: "P30"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P30/DVP_HSYNC/2RX/TS4/LIN_RXD"
+        - component: "U6"
+          pin: "56"
+
+    - name: "P31"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P31/DVP_VSYNC/2TX/TS5/LIN_TXD"
+        - component: "U6"
+          pin: "61"
+
+    - name: "P32"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P32/DVP_D0/PWM1_0/TS6/ENET_MDIO"
+        - component: "U6"
+          pin: "58"
+
+    - name: "P33"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P33/DVP_D1/PWM1_1/TS7/0SCK/E_RXD0"
+        - component: "U6"
+          pin: "53"
+
+    - name: "P34"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P34/DVP_D2/PWM1_2/TS8/0CSN/ENET_RXD1"
+        - component: "U6"
+          pin: "62"
+
+    - name: "P35"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P35/DVP_D3/PWM1_3/TS9/0MOSI/ENET_RXDV"
+        - component: "U6"
+          pin: "66"
+
+    - name: "P36"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P36/DVP_D4/PWM1_4/TS10/0MISO/ENET_TXD0"
+        - component: "U6"
+          pin: "71"
+
+    - name: "P37"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P37/DVP_D5/PWM1_5/TS11/ENET_TXD1"
+        - component: "U6"
+          pin: "63"
+
+    - name: "P38"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P38/DVP_D6/1SCL/TS12/ENET_TXEN"
+        - component: "U6"
+          pin: "72"
+
+    - name: "P39"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P39/DVP_D7/1SDA/TS13/ENET_CLK"
+        - component: "U6"
+          pin: "67"
+
+    - name: "P4"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P4/1MOSI/SD_D0/1QIO0"
+        - component: "U6"
+          pin: "P4"
+
+    - name: "P40"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P40/2RX/1BCLK/G4/D7"
+        - component: "U6"
+          pin: "P42"
+
+    - name: "P41"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P41/2TX/1LRCK/G3/D6"
+        - component: "U6"
+          pin: "P43"
+
+    - name: "P42"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P42/1SCL/1DIN/G2/D5"
+        - component: "U6"
+          pin: "P19"
+
+    - name: "P43"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P43/1SDA/1DOUT/B7/D4"
+        - component: "U6"
+          pin: "P18"
+
+    - name: "P44"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P44/0SCK/B6/D3/2BCLK"
+        - component: "U6"
+          pin: "45"
+
+    - name: "P45"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P45/0CSN/B5/D2/2LRCK"
+        - component: "U6"
+          pin: "50"
+
+    - name: "P46"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P46/0MOSI/ENET_INT/TS14/B4/D1/2DIN"
+        - component: "U6"
+          pin: "43"
+
+    - name: "P47"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P47/0MISO/ENET_MDC/TS15/B3/D0/2DOUT"
+        - component: "U6"
+          pin: "49"
+
+    - name: "P48"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P48/ENET_MDIO/R2/D16"
+        - component: "U6"
+          pin: "41"
+
+    - name: "P49"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P49/ENET_RXD0/R1/D17"
+        - component: "U6"
+          pin: "42"
+
+    - name: "P5"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P5/1MISO/SD_D1/1QIO1"
+        - component: "U6"
+          pin: "P5"
+
+    - name: "P50"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P50/ENET_RXD1/R0"
+        - component: "U6"
+          pin: "46"
+
+    - name: "P51"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P51/ENET_RXDV/G1"
+        - component: "U6"
+          pin: "48"
+
+    - name: "P52"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P52/ENET_TXD0/G0"
+        - component: "U6"
+          pin: "52"
+
+    - name: "P53"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P53/ENET_TXD1/B2"
+        - component: "U6"
+          pin: "60"
+
+    - name: "P54"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P54/ENET_TXEN/B1"
+        - component: "U6"
+          pin: "54"
+
+    - name: "P55"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P55/ENET_CLK/B0"
+        - component: "U6"
+          pin: "55"
+
+    - name: "P6"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P6/PWM0_0/0BCLK/1QIO2"
+        - component: "U6"
+          pin: "MICBIAS"
+
+    - name: "P7"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P7/PWM0_1/0LRCK/1QIO3"
+        - component: "U6"
+          pin: "MICP2"
+
+    - name: "P8/32K_XO"
+      type: "signal"
+      connections:
+        - component: "D3"
+          pin: "1"
+        - component: "U1"
+          pin: "P8/PWM0_2/0DIN/32K_XO"
+        - component: "U6"
+          pin: "USB_DP"
+
+    - name: "P9/32K_XI"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "P9/PWM0_3/0DOUT/32K_XI"
+        - component: "U6"
+          pin: "USB_DN"
+
+    - name: "UART0_RX/SD_D2"
+      type: "digital"
+      connections:
+        - component: "U1"
+          pin: "P10/DL_0RX/SD_D2"
+        - component: "U6"
+          pin: "P10 / RXD"
+
+    - name: "UART0_TX/SD_D3"
+      type: "digital"
+      connections:
+        - component: "U1"
+          pin: "P11/DL_0TX/SD_D3"
+        - component: "U6"
+          pin: "P11 / TXD"
+
+    - name: "USB_DN"
+      type: "signal"
+      connections:
+        - component: "U1"
+          pin: "USB_DN"
+        - component: "U6"
+          pin: "74"
+
+    - name: "USB_DP"
+      type: "differential"
+      connections:
+        - component: "U1"
+          pin: "USB_DP"
+        - component: "U6"
+          pin: "73"
+
+    - name: "VBAT"
+      type: "power"
+      connections:
+        - component: "C1"
+          pin: "2"
+        - component: "D1"
+          pin: "2"
+        - component: "D2"
+          pin: "K"
+        - component: "U1"
+          pin: "VBAT"
+        - component: "U6"
+          pin: "VBAT"
+
+    - name: "VCCIF"
+      type: "power"
+      connections:
+        - component: "C10"
+          pin: "2"
+        - component: "C2"
+          pin: "2"
+        - component: "C9"
+          pin: "2"
+        - component: "L2"
+          pin: "2"
+        - component: "R4"
+          pin: "2"
+        - component: "U1"
+          pin: "VCCIF"
+        - component: "U1"
+          pin: "VCCPLL_BT"
+        - component: "U1"
+          pin: "VCCRXFE"
+        - component: "U1"
+          pin: "VDDA"
+
+    - name: "VCCPLL"
+      type: "power"
+      connections:
+        - component: "C13"
+          pin: "2"
+        - component: "R4"
+          pin: "1"
+        - component: "U1"
+          pin: "VCCPLL"
+
+    - name: "VDDGPIO"
+      type: "power"
+      connections:
+        - component: "C6"
+          pin: "2"
+        - component: "U1"
+          pin: "VDDGPIO"
+        - component: "U6"
+          pin: "65"
+
+    - name: "VIO"
+      type: "signal"
+      connections:
+        - component: "C14"
+          pin: "1"
+        - component: "C3"
+          pin: "2"
+        - component: "L3"
+          pin: "2"
+        - component: "R3"
+          pin: "1"
+        - component: "U1"
+          pin: "VIO"
+
+    - name: "WIRE_2N102"
+      type: "signal"
+      connections:
+        - component: "L1"
+          pin: "2"
+        - component: "U1"
+          pin: "SWD"
+
+    - name: "WIRE_2N106"
+      type: "signal"
+      connections:
+        - component: "C5"
+          pin: "2"
+        - component: "R2"
+          pin: "2"
+        - component: "R3"
+          pin: "2"
+        - component: "U1"
+          pin: "CEN"
+
+    - name: "WIRE_2N1164"
+      type: "signal"
+      connections:
+        - component: "C19"
+          pin: "2"
+        - component: "L5"
+          pin: "1"
+        - component: "L6"
+          pin: "2"
+
+    - name: "WIRE_2N1269"
+      type: "signal"
+      connections:
+        - component: "C4"
+          pin: "2"
+        - component: "L1"
+          pin: "1"
+        - component: "U1"
+          pin: "VDDD"
+
+    - name: "WIRE_2N1272"
+      type: "signal"
+      connections:
+        - component: "C7"
+          pin: "2"
+        - component: "U1"
+          pin: "VDDRAM"
+
+    - name: "WIRE_2N1274"
+      type: "signal"
+      connections:
+        - component: "C8"
+          pin: "1"
+        - component: "U1"
+          pin: "VDDDIG"
+
+    - name: "WIRE_2N1277"
+      type: "signal"
+      connections:
+        - component: "C11"
+          pin: "2"
+        - component: "C12"
+          pin: "2"
+        - component: "L3"
+          pin: "1"
+        - component: "U1"
+          pin: "VCCPA"
+        - component: "U1"
+          pin: "VCCPAD"
+
+    - name: "WIRE_2N1315"
+      type: "signal"
+      connections:
+        - component: "C18"
+          pin: "2"
+        - component: "L4"
+          pin: "1"
+        - component: "L5"
+          pin: "2"
+        - component: "T1"
+          pin: "1"
+
+    - name: "WIRE_2N156"
+      type: "signal"
+      connections:
+        - component: "L2"
+          pin: "1"
+        - component: "U1"
+          pin: "SWA"
+
+    - name: "WIRE_2N168"
+      type: "signal"
+      connections:
+        - component: "C23"
+          pin: "2"
+        - component: "L6"
+          pin: "1"
+        - component: "RF_CON"
+          pin: "RF"
+
+    - name: "XI"
+      type: "signal"
+      connections:
+        - component: "C21"
+          pin: "1"
+        - component: "CRYSTAL1"
+          pin: "3"
+        - component: "U1"
+          pin: "XI"
+
+    - name: "XO"
+      type: "signal"
+      connections:
+        - component: "C22"
+          pin: "1"
+        - component: "CRYSTAL1"
+          pin: "1"
+        - component: "U1"
+          pin: "XO"
+

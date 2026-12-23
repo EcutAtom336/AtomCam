@@ -1,0 +1,3 @@
+# Datasheets are binary documents, even if their headers contain no NUL bytes.
+*.pdf binary
+*.PDF binary
