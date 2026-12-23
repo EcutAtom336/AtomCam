@@ -1,0 +1,5 @@
+.venv/
+.tools/
+atomcam_smp/build/
+# 由本机环境安装脚本生成，包含绝对路径
+config/common/config
