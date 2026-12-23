@@ -1,5 +1,7 @@
 .venv/
 .tools/
+build/
+# 保留搬迁前的本机构建产物（路径已过期，不用于新构建）
 atomcam_smp/build/
-# 由本机环境安装脚本生成，包含绝对路径
+# 旧 IDK 工程生成的本机配置
 config/common/config

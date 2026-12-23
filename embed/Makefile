@@ -1,11 +1,8 @@
-SDK_DIR ?= /home/zhujiatao/my_proj/armino/bk_idk
-SDK_DIR := $(abspath $(SDK_DIR))
-PROJECT_DIR := $(shell realpath --relative-to='$(SDK_DIR)' '$(CURDIR)')
+# Override SDK_DIR if bk_avdk_smp is checked out elsewhere.
+SDK_DIR ?= $(abspath ../../armino/bk_avdk_smp)
 
-.PHONY: all bk7258
-all: bk7258
-
-# PROJECT=app selects the SDK's app partition-table rules. PROJECT_DIR points
-# those rules and the build system at this project instead of projects/app.
-bk7258:
-	$(MAKE) -C "$(SDK_DIR)" bk7258 PROJECT=app PROJECT_DIR="$(PROJECT_DIR)"
+PROJECT_MAKE_FILE := $(SDK_DIR)/tools/build_tools/build_files/project_main.mk
+ifeq ($(wildcard $(PROJECT_MAKE_FILE)),)
+    $(error "$(PROJECT_MAKE_FILE) not exist, please check sdk directory.")
+endif
+include $(PROJECT_MAKE_FILE)

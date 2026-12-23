@@ -10,7 +10,6 @@ TOOLCHAIN_NAME=gcc-arm-none-eabi-10.3-2021.10
 TOOLCHAIN_DIR="$TOOLS_DIR/$TOOLCHAIN_NAME"
 TOOLCHAIN_URL='https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2'
 TOOLCHAIN_SHA256=97dbb4f019ad1650b732faffcc881689cedc14e2b7ee863d390e0a41ef16c9a3
-CONFIG_FILE="$SCRIPT_DIR/config/common/config"
 INSTALL_SYSTEM=0
 
 usage() {
@@ -77,17 +76,7 @@ if [[ ! -x "$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" ]]; then
 fi
 "$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" --version | head -n 1
 
-# Project defaults are read after SoC defaults for all three cores.
-mkdir -p "$(dirname "$CONFIG_FILE")"
-if [[ ! -e "$CONFIG_FILE" ]]; then
-    printf 'CONFIG_TOOLCHAIN_PATH="%s/bin"\n' "$TOOLCHAIN_DIR" > "$CONFIG_FILE"
-    echo "已创建本机工具链配置：$CONFIG_FILE"
-else
-    echo "未覆盖已有配置：$CONFIG_FILE"
-    echo "请检查其中的 CONFIG_TOOLCHAIN_PATH 指向 $TOOLCHAIN_DIR/bin。"
-fi
-
 printf '\n%s\n' '安装完成。每次编译前执行：' \
     "  source \"$VENV_DIR/bin/activate\"" \
-    "  make -C \"$SCRIPT_DIR\" bk7258" \
+    "  make -C \"$SCRIPT_DIR\" bk7258 COMPILER_TOOLCHAIN_PATH=\"$TOOLCHAIN_DIR/bin\"" \
     '首次构建仍需验证 SDK 与当前系统/Python 版本是否兼容。'
