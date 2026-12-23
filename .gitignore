@@ -1,6 +1,9 @@
 # 本机工具状态
 .unipi/
 
+# 本地烧录工具日志
+bk_flash_dev_*.log
+
 # FreeCAD 自动备份
 *.FCBak
 *.FCStd[0-9]*
