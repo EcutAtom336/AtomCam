@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.18)
+project(atomcam_sim LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+
+find_package(SDL2 REQUIRED CONFIG)
+find_package(JPEG REQUIRED)
+find_package(PNG REQUIRED)
+find_package(Threads REQUIRED)
+
+# Pinned to the LVGL revision used by lv_port_linux at import. For offline
+# builds, point FETCHCONTENT_SOURCE_DIR_LVGL at a checkout of that revision.
+set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/_deps" CACHE PATH "Fetched dependencies")
+include(FetchContent)
+set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "LVGL configuration")
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Build LVGL demos")
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Build LVGL examples")
+set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "Build LVGL ThorVG")
+FetchContent_Declare(lvgl
+    GIT_REPOSITORY https://github.com/lvgl/lvgl.git
+    GIT_TAG 90f374e8c264b444af7ccf0a236b43911ca69c12
+)
+FetchContent_MakeAvailable(lvgl)
+target_link_libraries(lvgl PUBLIC JPEG::JPEG PNG::PNG m)
+
+set(app_dir "${CMAKE_CURRENT_SOURCE_DIR}/../app")
+include("${app_dir}/sources.cmake")
+
+add_executable(lvglsim
+    main.c
+    ${ATOMCAM_APP_CORE}
+    ${ATOMCAM_APP_FULL}
+    bsp/bsp_audio.c
+    bsp/bsp_camera.c
+    bsp/bsp_input.c
+    bsp/bsp_photo.c
+    bsp/bsp_settings.c
+    bsp/bsp_storage.c
+    bsp/bsp_system.c
+    bsp/bsp_video.c
+    bsp/camera.c
+    bsp/hw_keys.c
+    bsp/linux_video_player.c
+    bsp/photo_saver.c
+)
+target_include_directories(lvglsim PRIVATE "${app_dir}" bsp)
+target_link_libraries(lvglsim PRIVATE lvgl::lvgl SDL2::SDL2 Threads::Threads)
+
+include(CTest)
+if(BUILD_TESTING)
+    set(test_data "${CMAKE_CURRENT_BINARY_DIR}/test-data")
+    file(MAKE_DIRECTORY "${test_data}/lcd" "${test_data}/full")
+    # Startup must still work in LCD-only mode when simulator storage is unusable.
+    file(WRITE "${test_data}/lcd/.int_disk" "Not a directory\n")
+    add_test(NAME home_lcd_only COMMAND lvglsim --lcd-only --smoke WORKING_DIRECTORY "${test_data}/lcd")
+    add_test(NAME home_simulator COMMAND lvglsim --smoke WORKING_DIRECTORY "${test_data}/full")
+    set_tests_properties(home_lcd_only home_simulator PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;BSP_CAMERA_DEVICE=/dev/null"
+        TIMEOUT 10
+    )
+endif()

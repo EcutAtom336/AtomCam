@@ -1,0 +1,44 @@
+#ifndef BSP_CAMERA_H
+#define BSP_CAMERA_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Packed BGR24: three bytes per pixel in blue, green, red order, with no
+ * row padding. size is the number of bytes in data. The caller owns data
+ * after a successful capture and must release it with bsp_camera_free(),
+ * including after stopping or deinitializing the camera. */
+typedef struct {
+    int width;
+    int height;
+    uint8_t * data;
+    size_t size;
+} bsp_camera_frame_t;
+
+/* Initialize the platform's default camera. Returns 0 or -1;
+ * initializing an already initialized camera fails. */
+int bsp_camera_init(void);
+void bsp_camera_deinit(void);
+bool bsp_camera_is_ready(void);
+/* Actual negotiated dimensions, or 0 when not initialized. */
+int bsp_camera_width(void);
+int bsp_camera_height(void);
+
+/* frame must be non-NULL and zero-initialized or previously freed. On success
+ * it receives an owned frame; on failure it remains unchanged. Returns 0 or -1.
+ * Capture starts streaming as needed. Calls must be serialized by the caller. */
+int bsp_camera_capture(bsp_camera_frame_t * frame);
+/* Release a captured frame and reset it to zero. NULL is allowed. */
+void bsp_camera_free(bsp_camera_frame_t * frame);
+/* Stop streaming; a subsequent capture starts it again. */
+void bsp_camera_stop(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

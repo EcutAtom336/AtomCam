@@ -7,3 +7,8 @@ bk_flash_dev_*.log
 # FreeCAD 自动备份
 *.FCBak
 *.FCStd[0-9]*
+
+# AtomCam 模拟器构建与本地磁盘
+/sim/build/
+.int_disk/
+.ext_disk/

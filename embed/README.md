@@ -5,9 +5,9 @@
 ## GPIO 策略及验证状态
 
 - 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。现在由 AP LCD 驱动接管 GPIO6，设置为高电平常亮；CP 不再驱动该脚。背光 MOS 管有外部下拉，实际极性和启动瞬态仍须实测。
-- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，其余未使用条目仍禁用。ST7789T3 由 SDK 显示框架初始化，AP 启动时会提交 RGB565 彩条测试画面。
+- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，其余未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后显示 320×240 RGB565 横屏 Home。
 - CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；GPIO10/11 下载/日志 UART 维持原配置，AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
-- **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。显示初始化/刷新尚未实板验证。
+- **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。实板已确认 320×240 横屏朝向正确，细字像素错位已消除。
 
 | 主板 U1 符号脚 | 网表连接用途（待验证） |
 |---|---|
@@ -28,6 +28,12 @@
 
 板级关系来源：`../hw/netlist_BK7258_COMPACT.yaml`，P6/GPIO6 芯片物理脚信息以用户实板确认及 `../docs/BK7258.pdf` 为准。此前通过不同模组符号名推断 P6→芯片 P28 的结论作废。
 
+## LCD-only 应用
+
+- `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。横屏使用厂商并口例程的 `MADCTL=0xA0`（相对之前的横屏旋转 180°）、`COLMOD=0x05` 和面板电压/伽马设置；按 `CASET=0..319`、`RASET=0..239` 设置窗口，每张全帧用 `RAMWR` 从窗口起点写入。I8080 主控时钟从 SDK 通用面板的 `LCD_26M` 降为 `LCD_10M`；ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
+- `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
+- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备只编译 LCD-only 配置，不初始化按键、摄像头、存储、音频或网络；Home 上的入口不可操作，也不显示模拟电量或时钟。
+
 ## 本机编译
 
 本次使用 `/home/zhujiatao/my_proj/armino/bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=...` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：
@@ -41,7 +47,7 @@ make -C embed bk7258 \
 
 本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。首次全量链接后需从构建日志中分别恢复 AP/CP 的 `Memory region` 输出到对应构建目录的 `app_memory.txt`，再执行上述命令完成构建摘要及打包；切勿把旧镜像的内存用量当成新构建结果。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
 
-搬迁后已重新编译打包，新 `all-app.bin` 位于 `embed/build/bk7258/embed/package/all-app.bin`。本次屏幕驱动改动已重新构建，但**尚未烧录或实板验证**。
+LCD-only 应用已交叉编译并打包，产物为 `embed/build/bk7258/embed/package/all-app.bin`。用户已烧录并确认横屏显示正常；其余外设不在本次验证范围内。
 
 ## WCH-Link UART 烧录
 
@@ -70,4 +76,4 @@ stty -F "$PORT" 115200 raw -echo -crtscts
 timeout 20 cat "$PORT"
 ```
 
-留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、ST7789 初始化日志和背光常亮；本次 LCD/背光实板效果仍待验证。
+留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (LCD only)`。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
