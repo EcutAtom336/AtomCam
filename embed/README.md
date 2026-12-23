@@ -4,11 +4,10 @@
 
 ## GPIO 策略及验证状态
 
-- 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。由 CP 接管 `GPIO_6`：先解除已有复用，再尝试配置为输出，高、低各 1 秒。背光 MOS 管有外部下拉；用户已确认实板背光闪烁；实际极性和启动瞬态仍须测量。
-- AP 默认表所有条目设为 `GPIO_INIT_DISABLE`，不在 AP 启动时应用 Hello 示例的 LCD、DVP、QSPI 等引脚配置。表中的设备名称保留为 SDK 复用元数据，不表示启动时已启用。`GPIO_INIT_DISABLE` 也不会解除更早阶段的复用。
-- CP 默认表只保留 GPIO10/11 的原有初始化（下载/日志 UART）；GPIO6 的表项允许 CP 显式解除早期复用。GPIO0/1/5/31/32 不再由 CP 默认表初始化。
-- CP 使用 SDK 内部 `gpio_dev_unmap` 强制解除 GPIO6 先前的复用；它不是所有权仲裁。根据本次固件的 AP 链接 map，`bk_qspi_init` 被丢弃，未见当前固件初始化 QSPI1 的证据。以后启用 QSPI1、I2S 等时，必须重新检查调用路径、硬件连接及跨核所有权，禁止静默抢占背光引脚。
-- **这不是完整的外设驱动配置**。下表是主板网表中的 U1 符号引脚和预期用途；除 GPIO6 外，这些符号名尚未逐一核实是否对应相同编号的芯片 GPIO。网名也不能单独确定控制器实例、接口模式或电平。各外设驱动尚未启用或验证。
+- 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。现在由 AP LCD 驱动接管 GPIO6，设置为高电平常亮；CP 不再驱动该脚。背光 MOS 管有外部下拉，实际极性和启动瞬态仍须实测。
+- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，其余未使用条目仍禁用。ST7789T3 由 SDK 显示框架初始化，AP 启动时会提交 RGB565 彩条测试画面。
+- CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；GPIO10/11 下载/日志 UART 维持原配置，AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
+- **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。显示初始化/刷新尚未实板验证。
 
 | 主板 U1 符号脚 | 网表连接用途（待验证） |
 |---|---|
@@ -42,6 +41,33 @@ make -C embed bk7258 \
 
 本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。首次全量链接后需从构建日志中分别恢复 AP/CP 的 `Memory region` 输出到对应构建目录的 `app_memory.txt`，再执行上述命令完成构建摘要及打包；切勿把旧镜像的内存用量当成新构建结果。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
 
-搬迁后已重新编译打包，新 `all-app.bin` SHA-256：`edb219e96506f4d0d72d03be58e41ae7fcb6d5be1a3f2bd49a2b31182eeb023a`；该新构建尚未烧录验证。
+搬迁后已重新编译打包，新 `all-app.bin` 位于 `embed/build/bk7258/embed/package/all-app.bin`。本次屏幕驱动改动已重新构建，但**尚未烧录或实板验证**。
 
-搬迁前烧录并验证背光的 `all-app.bin` SHA-256：`bebc06acd568abc65393cd2de4e79c7cff3e738d6d3d63d07fd82a1273e5b4a6`。已通过固定 WCH-Link UART 路径烧录，工具报告成功；未做独立读回校验。用户已确认实板背光闪烁；烧录后短暂监听未捕获启动输出，**GPIO6 波形和 AP 启动日志尚未确认**。请在捕获串口日志的同时复位，检查 `AtomCam backlight GPIO6 initialized`、AP READY 和启动波形。不得写 OTP/eFuse。
+## WCH-Link UART 烧录
+
+曾在本机通过 WCH-Link UART 和第三方 Linux 工具 [`bk_loader`](https://github.com/GizClaw/bk_loader) 烧录 BK7258。以下命令按当前工程路径写入完整 `all-app.bin` 到 Flash `0x0`；下载过程会擦写镜像覆盖的 Flash 范围，但**不执行整片擦除**。不要添加 `-c/--chip_all`，也不要使用 OTP/eFuse 相关参数。
+
+烧录工具 `bk_loader` 会随 `embed/armino_env_setup_venv.sh` 一起安装到项目虚拟环境 `embed/.venv/`。如环境已创建，可重新运行该环境准备脚本以安装或更新 loader。确认 WCH-Link 已连接后运行仓库脚本。默认使用本机 by-id 路径、当前构建产物和 `embed/.venv/bin/bk_loader`；若设备路径不同，用 `--port` 替换。脚本会先打印镜像 SHA-256，并支持 `--dry-run` 预览命令：
+
+```sh
+embed/flash_bk7258.sh --dry-run
+embed/flash_bk7258.sh
+
+# 按实际枚举替换端口，或指定不同镜像/工具
+embed/flash_bk7258.sh \
+  --port /dev/serial/by-id/你的WCH-Link设备 \
+  --image "$PWD/embed/build/bk7258/embed/package/all-app.bin" \
+  --loader "$PWD/embed/.venv/bin/bk_loader"
+```
+
+参数含义：UART 下载速率 500000、BootROM 握手、DTR/RTS 复位、下载后重启、Flash 起始地址 `0x0`。历史操作中工具报告 `Write flash done` / `Download complete, all pass`，但没有独立读回校验；工具报告成功不等于固件已正常启动。
+
+烧录后监听启动串口（按实际端口替换），然后短按板上复位键：
+
+```sh
+PORT=/dev/serial/by-id/usb-wch.cn_WCH-Link_67148F06EBF1-if02
+stty -F "$PORT" 115200 raw -echo -crtscts
+timeout 20 cat "$PORT"
+```
+
+留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、ST7789 初始化日志和背光常亮；本次 LCD/背光实板效果仍待验证。

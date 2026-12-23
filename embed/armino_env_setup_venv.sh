@@ -60,7 +60,8 @@ fi
 "$VENV_DIR/bin/python" -m pip install \
     'setuptools<81' pycryptodome click future click_option_group 'cryptography>=40' jinja2 PyYAML cbor2 intelhex \
     Sphinx sphinx-rtd-theme breathe blockdiag sphinxcontrib-blockdiag \
-    sphinxcontrib-seqdiag sphinxcontrib-actdiag sphinxcontrib-nwdiag Pillow
+    sphinxcontrib-seqdiag sphinxcontrib-actdiag sphinxcontrib-nwdiag Pillow \
+    'git+https://github.com/GizClaw/bk_loader.git'
 
 mkdir -p "$TOOLS_DIR"
 if [[ ! -x "$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" ]]; then
