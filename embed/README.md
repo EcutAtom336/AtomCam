@@ -5,7 +5,7 @@
 ## GPIO 策略及验证状态
 
 - 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。现在由 AP LCD 驱动接管 GPIO6，设置为高电平常亮；CP 不再驱动该脚。背光 MOS 管有外部下拉，实际极性和启动瞬态仍须实测。
-- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，其余未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后显示 320×240 RGB565 横屏 Home。
+- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，以及 TF 卡 GPIO14–19 的 SDIO 复用，未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后显示 320×240 RGB565 横屏 Home。
 - CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；GPIO10/11 下载/日志 UART 维持原配置，AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
 - **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。实板已确认 320×240 横屏朝向正确，细字像素错位已消除。
 
@@ -32,7 +32,7 @@
 
 - `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。横屏使用厂商并口例程的 `MADCTL=0xA0`（相对之前的横屏旋转 180°）、`COLMOD=0x05` 和面板电压/伽马设置；按 `CASET=0..319`、`RASET=0..239` 设置窗口，每张全帧用 `RAMWR` 从窗口起点写入。I8080 主控时钟从 SDK 通用面板的 `LCD_26M` 降为 `LCD_10M`；ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
 - `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
-- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备支持按键移动 Home 高亮；按确定会显示选中入口暂不可用，按快门会显示 `Shutter | Capture unavailable`。固件尚未启用 DVP 采集、存储、音频与网络，也不显示模拟电量或时钟。
+- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备支持按键移动 Home 高亮；按确定会显示选中入口暂不可用，按快门会显示 `Shutter | Capture unavailable`。固件尚未启用 DVP 采集、文件存储、音频与网络，也不显示模拟电量或时钟。存储设备在 AP 启动时做只读检测。
 - `embed/ap/keypad.c` 在 AP 的 LVGL 任务中以 10 ms 定时器轮询，按下和释放均做 25 ms 软件消抖。按键由板上电阻上拉，按下为低电平；LVGL keypad 一次报告一个键，松开当前键后才报告下一个。
 
 | 按键 | GPIO | LVGL 键 |
@@ -50,6 +50,13 @@
 - 识别成功会打印 `GC2145 detected (id=0x2145, I2C1 addr=0x3C)`，然后写入初始化寄存器表。写完会打印 `GC2145 sensor initialized (DVP capture off)`。传感器留在工作状态，但不启动 DVP/DMA、不取帧。
 - 未读到 ID 会打印 `GC2145 not detected` 和读失败的寄存器、错误码；ID 不匹配则打印实读 ID。初始化写入失败会打印表项、寄存器和错误码。检测或初始化失败时使传感器进入休眠并关闭 MCLK，不影响 LCD Home。若接着摄像头仍读失败，先检查供电、SCCB 上拉、MCLK 和复位时序。
 - 寄存器表和芯片 ID 检测流程来自 [Camemake GC2145 ESP32 DVP Driver](https://github.com/Camemake/GC2145_ESP32_DVP_DRIVER/tree/98530bc88d3f7cee435204521854ce7e8eced37b)（上游 README 标注 MIT）。移植使用 BK7258 的时钟、GPIO、I2C 与日志接口，不引入 `esp32-camera` 或 ESP32 的 DVP 捕获代码。
+
+## 板载 SD NAND 与 TF 上电检测
+
+AP 启动 UI 后依次探测 U5 与 U6，日志标签为 `AtomCam storage`，串口 115200。两路独立，一路失败不影响另一路或 Home。只读识别寄存器，不读取用户数据块、不挂载、不格式化、不写盘，也不监听热插拔。
+
+- **U5 板载 SD NAND**：按 `MKDV4GCL-ABB` 规格书使用 GPIO2–5 的 SPI 模式，读取 OCR、CID、CSD 后打印 `onboard SD NAND detected`、制造商 ID 和容量；失败时打印命令/响应，或数据 CRC 错误。GeoGauge 的 `sw_embed/main/drivers/sd_nand.c` 使用同系列 ABA 的原生 SDMMC；这里参考其 SD 卡识别思路，未移植其 FAT 挂载、写入或格式化自测。AtomCam 网表也标为 ABA，请核对实装。若 CMD0 无响应，先测 U5 的 2.8 V 供电及 GPIO2–5 波形，并完整断电后重试。
+- **U6 外置 TF**：GPIO8 高电平报告 `TF card not inserted`；低电平时用 BK SDK 在 GPIO14–19 完成标准 SD 初始化、切换 4-bit 并从 CSD 读容量，打印 `TF card detected` 或 `TF card inserted but SDIO init failed` 及错误码。请分别在无卡和断电插入一张已知正常的 TF 卡时冷启动验证；若插卡仍显示未插，先测 GPIO8 极性，再检查卡座 2.8 V 供电。
 
 ## 本机编译
 
