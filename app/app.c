@@ -703,7 +703,11 @@ static void app_deinit_full(void)
 void app_init(int32_t width, int32_t height)
 {
 #ifdef ATOMCAM_LCD_ONLY
-    app_init_lcd_only(width, height);
+    /* The device can navigate Home, but does not build the feature services. */
+    status_bar_set_display_only(true);
+    main_ui_set_callback(NULL, NULL);
+    main_ui_create(width, height, false);
+    main_ui_show();
 #else
     status_bar_set_display_only(false);
     app_init_full(width, height);

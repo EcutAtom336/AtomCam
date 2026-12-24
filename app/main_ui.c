@@ -23,6 +23,7 @@ static lv_obj_t * grid_cont = NULL;
 static lv_obj_t * cards[ITEM_COUNT];
 static lv_obj_t * focused_obj = NULL;
 static lv_obj_t * prev_scr = NULL;
+static lv_group_t * keypad_group;
 
 static main_ui_cb_t feature_cb = NULL;
 static void * cb_user_data = NULL;
@@ -48,9 +49,45 @@ static void set_focused(lv_obj_t * obj)
     if(focused_obj) update_focus_style(focused_obj, false);
     focused_obj = obj;
     if(focused_obj) {
+        if(keypad_group) status_bar_set_title("Home");
         update_focus_style(focused_obj, true);
         lv_obj_scroll_to_view(focused_obj, LV_ANIM_OFF);
     }
+}
+
+static void home_key_event(lv_event_t * event)
+{
+    if(!main_ui_is_visible()) return;
+
+    switch(lv_event_get_key(event)) {
+        case LV_KEY_UP:    main_ui_navigate_up(); break;
+        case LV_KEY_DOWN:  main_ui_navigate_down(); break;
+        case LV_KEY_LEFT:  main_ui_navigate_left(); break;
+        case LV_KEY_RIGHT: main_ui_navigate_right(); break;
+        case LV_KEY_ENTER: main_ui_activate(); break;
+        case ATOMCAM_LV_KEY_SHUTTER: {
+            status_bar_set_title("Shutter | Capture unavailable");
+            lv_indev_t * keypad = lv_indev_active();
+            if(keypad) lv_indev_wait_release(keypad);
+            break;
+        }
+        default: break;
+    }
+}
+
+bool main_ui_bind_keypad(lv_indev_t * keypad)
+{
+    if(!main_scr || !keypad || display_only || keypad_group) return false;
+    keypad_group = lv_group_create();
+    if(!keypad_group) return false;
+
+    /* Home moves the grid highlight in two dimensions; keep LVGL's group
+     * focus on the screen so all directions reach that navigation code. */
+    lv_obj_remove_flag(main_scr, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+    lv_obj_add_event_cb(main_scr, home_key_event, LV_EVENT_KEY, NULL);
+    lv_group_add_obj(keypad_group, main_scr);
+    lv_indev_set_group(keypad, keypad_group);
+    return true;
 }
 
 static int get_index(lv_obj_t * obj)
@@ -125,6 +162,10 @@ void main_ui_create(int32_t width, int32_t height, bool lcd_only)
 
 void main_ui_destroy(void)
 {
+    if(keypad_group) {
+        lv_group_delete(keypad_group);
+        keypad_group = NULL;
+    }
     if(main_scr) {
         main_ui_hide();
         lv_obj_del(main_scr);
@@ -218,6 +259,12 @@ void main_ui_navigate_right(void)
 void main_ui_activate(void)
 {
     int idx = get_index(focused_obj);
-    if(idx < 0 || !feature_cb) return;
-    feature_cb(feature_items[idx].feature, cb_user_data);
+    if(idx < 0) return;
+    if(feature_cb) {
+        feature_cb(feature_items[idx].feature, cb_user_data);
+    } else if(keypad_group) {
+        char title[48];
+        lv_snprintf(title, sizeof(title), "%s | Unavailable", feature_items[idx].label);
+        status_bar_set_title(title);
+    }
 }

@@ -17,12 +17,16 @@ typedef enum {
 
 typedef void (*main_ui_cb_t)(main_ui_feature_t feature, void * user_data);
 
+/* Custom LVGL key; distinct from Enter and Escape. */
+#define ATOMCAM_LV_KEY_SHUTTER 0x100u
+
 void main_ui_create(int32_t width, int32_t height, bool lcd_only);
 void main_ui_destroy(void);
 void main_ui_show(void);
 void main_ui_hide(void);
 bool main_ui_is_visible(void);
 void main_ui_set_callback(main_ui_cb_t cb, void * user_data);
+bool main_ui_bind_keypad(lv_indev_t * keypad);
 void main_ui_navigate_up(void);
 void main_ui_navigate_down(void);
 void main_ui_navigate_left(void);

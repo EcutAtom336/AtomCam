@@ -13,7 +13,7 @@ cmake --build sim/build -j
 ctest --test-dir sim/build --output-on-failure
 
 sim/build/lvglsim               # 完整模拟器，默认 320×240 横屏
-sim/build/lvglsim --lcd-only    # 与当前设备相同的横屏 LCD-only Home
+sim/build/lvglsim --lcd-only    # 横屏 LCD-only Home，不启用设备按键
 sim/build/lvglsim -W 240 -H 320 # 可选竖屏预览
 ```
 

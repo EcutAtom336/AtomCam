@@ -10,7 +10,9 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "keypad.h"
 #include "lcd_display.h"
+#include "main_ui.h"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
@@ -99,8 +101,18 @@ static void ui_task(beken_thread_arg_t arg)
     lv_display_set_buffers(display, draw_pixels, NULL, frame_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, lvgl_flush);
 
-    app_init(width, height);
-    BK_LOGI(TAG, "LVGL Home started (LCD only)\r\n");
+    lv_indev_t *keypad = atomcam_keypad_create();
+    if (keypad) {
+        app_init(width, height);
+        if (!main_ui_bind_keypad(keypad)) {
+            lv_indev_delete(keypad);
+            keypad = NULL;
+            BK_LOGW(TAG, "LVGL keypad binding failed\r\n");
+        }
+    } else {
+        app_init_lcd_only(width, height);
+    }
+    BK_LOGI(TAG, "LVGL Home started (%s)\r\n", keypad ? "GPIO keypad" : "keypad unavailable");
     for (;;) {
         uint32_t delay = lv_timer_handler();
         present_frame();

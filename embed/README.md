@@ -28,11 +28,21 @@
 
 板级关系来源：`../hw/netlist_BK7258_COMPACT.yaml`，P6/GPIO6 芯片物理脚信息以用户实板确认及 `../docs/BK7258.pdf` 为准。此前通过不同模组符号名推断 P6→芯片 P28 的结论作废。
 
-## LCD-only 应用
+## LCD 与按键
 
 - `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。横屏使用厂商并口例程的 `MADCTL=0xA0`（相对之前的横屏旋转 180°）、`COLMOD=0x05` 和面板电压/伽马设置；按 `CASET=0..319`、`RASET=0..239` 设置窗口，每张全帧用 `RAMWR` 从窗口起点写入。I8080 主控时钟从 SDK 通用面板的 `LCD_26M` 降为 `LCD_10M`；ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
 - `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
-- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备仍编译 LCD-only UI，不启用 DVP 采集或按键、存储、音频与网络；Home 上的入口不可操作，也不显示模拟电量或时钟。
+- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备支持按键移动 Home 高亮；按确定会显示选中入口暂不可用，按快门会显示 `Shutter | Capture unavailable`。固件尚未启用 DVP 采集、存储、音频与网络，也不显示模拟电量或时钟。
+- `embed/ap/keypad.c` 在 AP 的 LVGL 任务中以 10 ms 定时器轮询，按下和释放均做 25 ms 软件消抖。按键由板上电阻上拉，按下为低电平；LVGL keypad 一次报告一个键，松开当前键后才报告下一个。
+
+| 按键 | GPIO | LVGL 键 |
+|---|---:|---|
+| F3 | 49 | `LV_KEY_UP`（上） |
+| F4 | 9 | `LV_KEY_DOWN`（下） |
+| F2 | 50 | `LV_KEY_LEFT`（左） |
+| F5 | 48 | `LV_KEY_RIGHT`（右） |
+| F1 | 28 | `LV_KEY_ENTER`（确定） |
+| BTN | 51 | `ATOMCAM_LV_KEY_SHUTTER`（独立快门事件） |
 
 ## GC2145 上电检测
 
@@ -54,7 +64,7 @@ make -C embed bk7258 \
 
 本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。首次全量链接后需从构建日志中分别恢复 AP/CP 的 `Memory region` 输出到对应构建目录的 `app_memory.txt`，再执行上述命令完成构建摘要及打包；切勿把旧镜像的内存用量当成新构建结果。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
 
-LCD-only 应用已交叉编译并打包，产物为 `embed/build/bk7258/embed/package/all-app.bin`。用户已烧录并确认横屏显示正常；其余外设不在本次验证范围内。
+固件已交叉编译并打包，产物为 `embed/build/bk7258/embed/package/all-app.bin`。用户已在此前版本确认横屏显示正常；六个实体按键仍需上板验证。
 
 ## WCH-Link UART 烧录
 
@@ -83,4 +93,4 @@ stty -F "$PORT" 115200 raw -echo -crtscts
 timeout 20 cat "$PORT"
 ```
 
-留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (LCD only)`。建议分别在断电接入和断电移除 GC2145 后观察启动串口：接入时应出现检测及初始化成功日志，未接时应出现未检测警告，两种情况下都应进入 Home。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
+留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (GPIO keypad)`。逐个按 F3/F4/F2/F5，检查 Home 高亮是否按方向移动；按 F1 检查状态栏是否提示选中入口不可用，按 BTN 检查是否显示独立的快门提示。建议分别在断电接入和断电移除 GC2145 后观察启动串口：接入时应出现检测及初始化成功日志，未接时应出现未检测警告，两种情况下都应进入 Home。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
