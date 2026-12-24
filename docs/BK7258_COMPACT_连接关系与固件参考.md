@@ -56,7 +56,7 @@ FPC1 VDD28 接 VCC_2V8；GND、IM0 和 SDA 接地。网表中 IM1、IM2 同网�
 
 网表物料号为 `MKDV4GCL-ABA`，固件按同系列 `MKDV4GCL-ABB` [规格书](C7500178_NAND%2BFLASH_MKDV4GCL-ABB_规格书_WJ1853671.PDF) 的 SD 2.0 SPI 模式适配，上板请核对实装后缀。U5 是内置控制器的 SD NAND，不是裸 SPI NAND 或 NOR；ABB 标称 4 Gbit，规格书列出实际容量 481 MB，固件从 CSD 读取容量，不使用固定值。
 
-P2 → R26（0Ω）→ CLK，P3 → DAT3，P4 → CMD，P5 ← DAT0，分别对应 SCK、CS、MOSI、MISO。VDD 接 VCC_2V8，在 ABB 的 2.7–3.6 V 规格范围内；仍需测量上电和探测时的实际电压。AP 通过 GPIO2–5 低速 SPI 探测，在 CS/MOSI 拉高时先提供 80 个时钟，再发 SD 初始化命令并读取 OCR/CID/CSD。
+P2 → R26（0Ω）→ CLK，P3 → DAT3，P4 → CMD，P5 ← DAT0，分别对应 SCK、CS、MOSI、MISO。VDD 接 VCC_2V8，在 ABB 的 2.7–3.6 V 规格范围内；仍需测量上电和探测时的实际电压。AP 在 CS/MOSI 拉高时先提供 80 个时钟，再发 SD 初始化命令并读取 OCR/CID/CSD；随后通过 GPIO2–5 软件 SPI 读写 512 字节扇区，作为 FatFs `0:`。
 
 ### TF 卡座 U6
 
@@ -67,7 +67,7 @@ P2 → R26（0Ω）→ CLK，P3 → DAT3，P4 → CMD，P5 ← DAT0，分别对�
 | DATA0～DATA3 | P16～P19 | DAT0～DAT2、CD/DAT3 |
 | 卡检测 | P8 | 独立 CD |
 
-CMD、DATA0～DATA3、独立 CD 分别由 R27～R32（10kΩ）上拉至 VCC_2V8；卡座 VDD 也接 VCC_2V8，无独立电源控制 GPIO。CD 与 DAT3 是独立信号，AP 按 GPIO8 低电平为插卡处理，触点极性需实板验证。TF 使用 BK7258 SDK 的标准 SD 驱动，GPIO14–19 配为原生 4-bit SDIO，初始化使用约 100 kHz，之后切到 13 MHz。不请求 1.8 V 切换；TF 的 2.8 V 供电及总线信号仍需实板验证。
+CMD、DATA0～DATA3、独立 CD 分别由 R27～R32（10kΩ）上拉至 VCC_2V8；卡座 VDD 也接 VCC_2V8，无独立电源控制 GPIO。CD 与 DAT3 是独立信号，AP 按 GPIO8 低电平为插卡处理，触点极性需实板验证。TF 使用 BK7258 SDK 的标准 SD 驱动，GPIO14–19 配为原生 4-bit SDIO，初始化使用约 100 kHz，之后切到 13 MHz。不请求 1.8 V 切换；TF 的 2.8 V 供电及总线信号仍需实板验证。TF 对应 FatFs `1:`；AP 对 GPIO8 消抖后自动挂载或注销该卷，并打印插拔及挂载日志，不影响板载 `0:`。两卷均不自动格式化，不涉及 BK7258 启动 NOR。
 
 ## 5. 按键和开关
 

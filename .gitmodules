@@ -1,0 +1,3 @@
+[submodule "embed/third_party/fatfs"]
+	path = embed/third_party/fatfs
+	url = https://github.com/abbrev/fatfs.git

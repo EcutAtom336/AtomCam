@@ -1,8 +1,20 @@
 set(app_dir "${CMAKE_CURRENT_LIST_DIR}/../../app")
 include("${app_dir}/sources.cmake")
 
-set(incs . "${app_dir}")
-set(srcs ap_main.c lcd_display.c ui_port.c keypad.c gc2145_sensor.c gc2145_regs.c storage_probe.c ${ATOMCAM_APP_CORE})
+set(fatfs_dir "${CMAKE_CURRENT_LIST_DIR}/../third_party/fatfs/source")
+if(NOT EXISTS "${fatfs_dir}/ff.c")
+    message(FATAL_ERROR "FatFs is missing; run git submodule update --init --recursive")
+endif()
+set(fatfs_srcs "${fatfs_dir}/ff.c" "${fatfs_dir}/ffunicode.c")
+# Armino first evaluates this file in script mode to collect dependencies.
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+    # Load the board configuration before upstream ff.h falls back to its defaults.
+    set_source_files_properties(${fatfs_srcs} PROPERTIES
+        COMPILE_FLAGS "-include \"${CMAKE_CURRENT_LIST_DIR}/atomcam_ffconf.h\"")
+endif()
+
+set(incs . "${app_dir}" "${fatfs_dir}")
+set(srcs ap_main.c lcd_display.c ui_port.c keypad.c gc2145_sensor.c gc2145_regs.c storage.c ${fatfs_srcs} ${ATOMCAM_APP_CORE})
 set(priv_req media_service multimedia lvgl)
 
 armino_component_register(
