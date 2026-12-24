@@ -10,9 +10,11 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "gc2145_sensor.h"
 #include "keypad.h"
 #include "lcd_display.h"
 #include "main_ui.h"
+#include "storage.h"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
@@ -74,6 +76,41 @@ static void present_frame(void)
     /* Both frames are in use: keep only the latest update and retry. */
 }
 
+static lv_obj_t *boot_label(lv_obj_t *screen, const char *text, int32_t y)
+{
+    lv_obj_t *label = lv_label_create(screen);
+    lv_obj_set_pos(label, 16, y);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xffffff), 0);
+    lv_label_set_text(label, text);
+    return label;
+}
+
+static void boot_result(lv_obj_t *label, const char *device, const char *result, bool ok)
+{
+    lv_label_set_text_fmt(label, "%s: %s", device, result);
+    lv_obj_set_style_text_color(label, lv_color_hex(ok ? 0x8ce99a : 0xffd580), 0);
+}
+
+static const char *tf_result_text(atomcam_tf_boot_status_t status)
+{
+    switch (status) {
+    case ATOMCAM_TF_NOT_INSERTED:     return "Not inserted";
+    case ATOMCAM_TF_MOUNTED:          return "Mounted";
+    case ATOMCAM_TF_MOUNT_FAILED:     return "Mount failed";
+    case ATOMCAM_TF_DETECT_UNSTABLE:  return "Detect unstable";
+    default:                        return "Unavailable";
+    }
+}
+
+static void boot_key_event(lv_event_t *event)
+{
+    if (lv_event_get_key(event) != ATOMCAM_LV_KEY_SHUTTER || frame_dirty) return;
+    bool *confirmed = lv_event_get_user_data(event);
+    *confirmed = true;
+    /* The press that dismisses diagnostics must not also act on Home. */
+    lv_indev_wait_release(lv_indev_active());
+}
+
 static void ui_task(beken_thread_arg_t arg)
 {
     LV_UNUSED(arg);
@@ -101,20 +138,64 @@ static void ui_task(beken_thread_arg_t arg)
     lv_display_set_buffers(display, draw_pixels, NULL, frame_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, lvgl_flush);
 
+    lv_obj_t *boot = lv_display_get_screen_active(display);
+    lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(boot, lv_color_hex(0x1a1a1a), 0);
+    boot_label(boot, "AtomCam | Hardware check", 16);
+    boot_result(boot_label(boot, "", 48), "LCD", "OK", true);
+    lv_obj_t *camera = boot_label(boot, "GC2145: Checking...", 72);
+    lv_obj_t *nand = boot_label(boot, "SD NAND: Checking...", 96);
+    lv_obj_t *tf = boot_label(boot, "TF card: Checking...", 120);
+    lv_obj_t *keys = boot_label(boot, "Keypad: Checking...", 144);
+    lv_obj_t *prompt = boot_label(boot, "Checking hardware...", 190);
+    lv_refr_now(display);
+    present_frame();
+
+    bool camera_ok = atomcam_gc2145_boot() == BK_OK;
+    boot_result(camera, "GC2145", camera_ok ? "OK" : "Init failed", camera_ok);
+    lv_refr_now(display);
+    present_frame();
+    atomcam_storage_boot_result_t storage = atomcam_storage_boot();
+    boot_result(nand, "SD NAND", storage.internal_mounted ? "Mounted" : "Mount failed",
+                storage.internal_mounted);
+    boot_result(tf, "TF card", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED);
+
+    bool confirmed = false;
     lv_indev_t *keypad = atomcam_keypad_create();
-    if (keypad) {
-        app_init(width, height);
-        if (!main_ui_bind_keypad(keypad)) {
-            lv_indev_delete(keypad);
-            keypad = NULL;
-            BK_LOGW(TAG, "LVGL keypad binding failed\r\n");
-        }
+    lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
+    boot_result(keys, "Keypad", boot_group ? "Ready" : "Unavailable", boot_group != NULL);
+    if (boot_group) {
+        lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+        lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &confirmed);
+        lv_group_add_obj(boot_group, boot);
+        lv_indev_set_group(keypad, boot_group);
+        lv_label_set_text(prompt, "Press shutter to enter Home");
     } else {
-        app_init_lcd_only(width, height);
+        if (keypad) lv_indev_delete(keypad);
+        keypad = NULL;
+        lv_label_set_text(prompt, "Cannot continue: shutter unavailable");
+        BK_LOGW(TAG, "Boot confirmation requires keypad input\r\n");
     }
-    BK_LOGI(TAG, "LVGL Home started (%s)\r\n", keypad ? "GPIO keypad" : "keypad unavailable");
+    lv_refr_now(display);
+    present_frame();
+    BK_LOGI(TAG, "Hardware checks complete\r\n");
+
     for (;;) {
         uint32_t delay = lv_timer_handler();
+        if (confirmed) {
+            confirmed = false;
+            lv_indev_set_group(keypad, NULL);
+            lv_group_delete(boot_group);
+            lv_obj_remove_event_cb(boot, boot_key_event);
+            app_init(width, height);
+            lv_obj_clean(boot);
+            if (!main_ui_bind_keypad(keypad)) {
+                lv_indev_delete(keypad);
+                BK_LOGW(TAG, "LVGL keypad binding failed\r\n");
+                keypad = NULL;
+            }
+            BK_LOGI(TAG, "LVGL Home started (%s)\r\n", keypad ? "GPIO keypad" : "keypad unavailable");
+        }
         present_frame();
         if (delay > UI_POLL_MS) delay = UI_POLL_MS;
         rtos_delay_milliseconds(delay ? delay : 1);

@@ -5,7 +5,7 @@
 ## GPIO 策略及验证状态
 
 - 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。现在由 AP LCD 驱动接管 GPIO6，设置为高电平常亮；CP 不再驱动该脚。背光 MOS 管有外部下拉，实际极性和启动瞬态仍须实测。
-- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，以及 TF 卡 GPIO14–19 的 SDIO 复用，未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后显示 320×240 RGB565 横屏 Home。
+- AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，以及 TF 卡 GPIO14–19 的 SDIO 复用，未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后先显示 320×240 RGB565 横屏硬件检测页。
 - CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；GPIO10/11 下载/日志 UART 维持原配置，AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
 - **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。实板已确认 320×240 横屏朝向正确，细字像素错位已消除。
 
@@ -30,6 +30,7 @@
 
 ## LCD 与按键
 
+- AP 在 `bk_init()` 后先初始化 LCD 和 LVGL，显示 `Hardware check`，再检查 GC2145、板载 SD NAND、外置 TF 和按键输入。检测页显示启动时的结果；摄像头或存储检测失败、未插 TF，都不影响继续。检查完成后短按快门 BTN（GPIO51）才进入 Home；方向键和确定键不能跳过，检测时已按住的键须先松开，这次快门也不会传给 Home。若无法初始化按键输入，检测页会显示快门不可用并停留。
 - `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。横屏使用厂商并口例程的 `MADCTL=0xA0`（相对之前的横屏旋转 180°）、`COLMOD=0x05` 和面板电压/伽马设置；按 `CASET=0..319`、`RASET=0..239` 设置窗口，每张全帧用 `RAMWR` 从窗口起点写入。I8080 主控时钟从 SDK 通用面板的 `LCD_26M` 降为 `LCD_10M`；ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
 - `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
 - `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备支持按键移动 Home 高亮；按确定会显示选中入口暂不可用，按快门会显示 `Shutter | Capture unavailable`。固件尚未启用 DVP 采集、应用层文件浏览或拍摄保存、音频与网络，也不显示模拟电量或时钟。AP 已接入两路 FatFs 卷。
@@ -60,7 +61,7 @@ AP 使用 Git submodule [`embed/third_party/fatfs`](https://github.com/abbrev/fa
 | `0:` | U5 板载 MKDV4GCL 系列 SD NAND | GPIO2–5 软件 SPI，单扇区读写并校验读 CRC、写入响应及卡状态 |
 | `1:` | U6 外置 TF | GPIO14–19 4-bit SDIO，复用 BK SDK 块设备接口；GPIO8 低电平表示插卡 |
 
-AP 启动 UI 后挂载 `0:`，并启动独立任务监测 `1:`。任务每 20 ms 采样 GPIO8，电平稳定至少 50 ms 后处理插拔：插卡初始化 SDIO 并挂载，拔卡注销卷并关闭卡驱动。支持 FAT12/16/32、exFAT 和 UTF-8 长文件名；挂载只读，不格式化、不写盘，也不使用 BK7258 的启动 NOR。空白或不兼容的介质会记录 `has no supported filesystem`，用户准备好文件系统后重新插卡即可重试。日志标签为 `AtomCam storage`，串口 115200：无卡开机打印 `TF card not inserted`，插卡打印 `TF card inserted` 和挂载结果，拔卡打印 `TF card removed`；已挂载时还会打印 `1: unmounted (FatFs)`。任一路失败不影响另一路或 Home。
+AP 在硬件检测页挂载 `0:`，检测开机时是否插入 TF（插入则尝试挂载 `1:`），随后启动独立任务监测 `1:`。GPIO8 每 20 ms 采样，电平稳定至少 50 ms 才确认卡状态；开机检测时如遇插拔，检测页显示 `Detect unstable`，交由监测任务继续处理。运行中发现插拔时：插卡初始化 SDIO 并挂载，拔卡注销卷并关闭卡驱动。支持 FAT12/16/32、exFAT 和 UTF-8 长文件名；挂载只读，不格式化、不写盘，也不使用 BK7258 的启动 NOR。空白或不兼容的介质会记录 `has no supported filesystem`，用户准备好文件系统后重新插卡即可重试。日志标签为 `AtomCam storage`，串口 115200：无卡开机打印 `TF card not inserted`，插卡打印 `TF card inserted` 和挂载结果，拔卡打印 `TF card removed`；已挂载时还会打印 `1: unmounted (FatFs)`。任一路失败不影响另一路或 Home。
 
 AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和 `atomcam_storage_release()` 之间用 `0:/...`、`1:/...` 调用 FatFs API；不是 POSIX VFS 路径，也未接入应用的文件浏览/拍摄保存。拔卡会让旧文件句柄失效，重插后需重新打开；不要在写入期间拔卡，写入完毕先确认 `f_sync()`/`f_close()` 成功。本机未提供实时时钟，新文件使用固定日期。
 
@@ -109,4 +110,4 @@ stty -F "$PORT" 115200 raw -echo -crtscts
 timeout 20 cat "$PORT"
 ```
 
-留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (GPIO keypad)`。逐个按 F3/F4/F2/F5，检查 Home 高亮是否按方向移动；按 F1 检查状态栏是否提示选中入口不可用，按 BTN 检查是否显示独立的快门提示。建议分别在断电接入和断电移除 GC2145 后观察启动串口：接入时应出现检测及初始化成功日志，未接时应出现未检测警告，两种情况下都应进入 Home。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
+留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `Hardware checks complete`。分别在断电接入和断电移除 GC2145、开机有卡和无卡的情况下核对检测页和串口日志。确认检测页不会自动进入 Home，方向键和 F1 无法跳过，开机时按住 BTN 需松开后重新短按。短按 BTN 后应出现 `LVGL Home started (GPIO keypad)` 且状态栏仍显示 `Home`；随后逐个按 F3/F4/F2/F5 检查高亮移动，按 F1 检查选中入口提示，再按 BTN 检查是否显示独立的快门提示。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。

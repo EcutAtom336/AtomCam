@@ -27,6 +27,7 @@ static struct {
     uint32_t changed_at;
     bool sampled;
     bool pressed;
+    bool ignore_until_release;
 } debounce[KEY_COUNT];
 static unsigned active_key = KEY_COUNT;
 
@@ -41,6 +42,7 @@ static void keypad_read(lv_indev_t *indev, lv_indev_data_t *data)
             debounce[i].changed_at = now;
         } else if (now - debounce[i].changed_at >= KEY_DEBOUNCE_MS) {
             debounce[i].pressed = pressed;
+            if (!pressed) debounce[i].ignore_until_release = false;
         }
     }
 
@@ -54,7 +56,7 @@ static void keypad_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
     if (active_key == KEY_COUNT) {
         for (unsigned i = 0; i < KEY_COUNT; ++i) {
-            if (debounce[i].pressed) {
+            if (debounce[i].pressed && !debounce[i].ignore_until_release) {
                 active_key = i;
                 break;
             }
@@ -78,6 +80,16 @@ lv_indev_t *atomcam_keypad_create(void)
             BK_LOGW(TAG, "GPIO%u keypad setup failed: %d\r\n", (unsigned)pin, ret);
             return NULL;
         }
+    }
+
+    /* A key held during the boot checks must be released before it can act. */
+    uint32_t now = lv_tick_get();
+    for (unsigned i = 0; i < KEY_COUNT; ++i) {
+        bool pressed = !bk_gpio_get_input(keys[i].pin);
+        debounce[i].sampled = pressed;
+        debounce[i].pressed = pressed;
+        debounce[i].ignore_until_release = pressed;
+        debounce[i].changed_at = now;
     }
 
     lv_indev_t *indev = lv_indev_create();

@@ -40,6 +40,7 @@ static bool nand_write_protected;
 static bool tf_removed;
 static uint32_t tf_removed_at;
 static beken_mutex_t storage_mutex;
+static atomcam_tf_boot_status_t tf_boot_status;
 static uint8_t tf_bounce[SECTOR_SIZE] __attribute__((aligned(4)));
 
 static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
@@ -501,11 +502,14 @@ static void tf_unmount(void)
     tf_stop();
 }
 
-static void tf_mount(void)
+static bool tf_mount(void)
 {
     tf_removed = false;
     sector_counts[DISK_TF] = init_tf_card();
-    if (sector_counts[DISK_TF] && !mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL)) tf_stop();
+    if (!sector_counts[DISK_TF]) return false;
+    if (mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL)) return true;
+    tf_stop();
+    return false;
 }
 
 bool atomcam_storage_acquire(void)
@@ -523,8 +527,8 @@ static void tf_monitor(void *arg)
     (void)arg;
     bool candidate = tf_present();
     uint32_t candidate_since = rtos_get_time();
-    bool known = false;
-    bool present = false;
+    bool present = tf_boot_status == ATOMCAM_TF_MOUNTED || tf_boot_status == ATOMCAM_TF_MOUNT_FAILED;
+    bool known = present || tf_boot_status == ATOMCAM_TF_NOT_INSERTED;
     for (;;) {
         bool sample = tf_present();
         if (sample != candidate) {
@@ -560,23 +564,58 @@ static void tf_monitor(void *arg)
     }
 }
 
-void atomcam_storage_boot(void)
+static atomcam_tf_boot_status_t tf_probe_at_boot(void)
 {
+    bool present = tf_present();
+    uint32_t started = rtos_get_time();
+    do {
+        rtos_delay_milliseconds(TF_POLL_MS);
+        if (tf_present() != present) {
+            /* Do not delay startup for a card that is being inserted/removed. */
+            BK_LOGW(TAG, "TF detect unstable at boot\r\n");
+            return ATOMCAM_TF_DETECT_UNSTABLE;
+        }
+    } while (rtos_get_time() - started < TF_DEBOUNCE_MS);
+
+    if (!present) {
+        BK_LOGI(TAG, "TF card not inserted (GPIO8 high)\r\n");
+        return ATOMCAM_TF_NOT_INSERTED;
+    }
+    BK_LOGI(TAG, "TF card inserted (GPIO8 low)\r\n");
+    return tf_mount() ? ATOMCAM_TF_MOUNTED : ATOMCAM_TF_MOUNT_FAILED;
+}
+
+atomcam_storage_boot_result_t atomcam_storage_boot(void)
+{
+    atomcam_storage_boot_result_t result = {.tf = ATOMCAM_TF_UNAVAILABLE};
     bk_err_t ret = rtos_init_mutex(&storage_mutex);
     if (ret != BK_OK) {
         BK_LOGE(TAG, "storage mutex init failed: %d\r\n", (int)ret);
-        return;
+        return result;
     }
     if (atomcam_storage_acquire()) {
-        (void)mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL);
+        result.internal_mounted = mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL);
         atomcam_storage_release();
     }
     ret = setup_gpio(TF_DET, false, false);
     if (ret != BK_OK) {
         BK_LOGW(TAG, "TF detect GPIO8 setup failed: %d\r\n", (int)ret);
-        return;
+        return result;
     }
+    if (!atomcam_storage_acquire()) return result;
+    tf_boot_status = tf_probe_at_boot();
+    atomcam_storage_release();
+
     ret = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "atomcam_tf",
                              tf_monitor, 4096, NULL);
-    if (ret != BK_OK) BK_LOGW(TAG, "TF detect task creation failed: %d\r\n", (int)ret);
+    if (ret == BK_OK) {
+        result.tf = tf_boot_status;
+    } else {
+        BK_LOGW(TAG, "TF detect task creation failed: %d\r\n", (int)ret);
+        if (atomcam_storage_acquire()) {
+            tf_unmount();
+            atomcam_storage_release();
+        }
+    }
+    return result;
 }
