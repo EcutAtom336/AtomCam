@@ -2,7 +2,7 @@ set(app_dir "${CMAKE_CURRENT_LIST_DIR}/../../app")
 include("${app_dir}/sources.cmake")
 
 set(incs . "${app_dir}")
-set(srcs ap_main.c lcd_display.c ui_port.c ${ATOMCAM_APP_CORE})
+set(srcs ap_main.c lcd_display.c ui_port.c gc2145_sensor.c gc2145_regs.c ${ATOMCAM_APP_CORE})
 set(priv_req media_service multimedia lvgl)
 
 armino_component_register(

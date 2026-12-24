@@ -32,7 +32,14 @@
 
 - `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。横屏使用厂商并口例程的 `MADCTL=0xA0`（相对之前的横屏旋转 180°）、`COLMOD=0x05` 和面板电压/伽马设置；按 `CASET=0..319`、`RASET=0..239` 设置窗口，每张全帧用 `RAMWR` 从窗口起点写入。I8080 主控时钟从 SDK 通用面板的 `LCD_26M` 降为 `LCD_10M`；ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
 - `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
-- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备只编译 LCD-only 配置，不初始化按键、摄像头、存储、音频或网络；Home 上的入口不可操作，也不显示模拟电量或时钟。
+- `app/` 是与 [Linux 模拟器](../sim/README.md) 共用的源码。设备仍编译 LCD-only UI，不启用 DVP 采集或按键、存储、音频与网络；Home 上的入口不可操作，也不显示模拟电量或时钟。
+
+## GC2145 上电检测
+
+- AP 启动时，`embed/ap/gc2145_sensor.c` 拉低 RESETB（GPIO55），启用 24 MHz MCLK（GPIO27），拉低 PWDN（GPIO54），再释放 RESETB。使用 AP 的硬件 I2C1（GPIO0/SCL、GPIO1/SDA，100 kHz；依赖板上外部上拉），从 7 位地址 `0x3C` 读取 `0xF0`、`0xF1`，仅 `0x2145` 判定为 GC2145。
+- 识别成功会打印 `GC2145 detected (id=0x2145, I2C1 addr=0x3C)`，然后写入初始化寄存器表。写完会打印 `GC2145 sensor initialized (DVP capture off)`。传感器留在工作状态，但不启动 DVP/DMA、不取帧。
+- 未读到 ID 会打印 `GC2145 not detected` 和读失败的寄存器、错误码；ID 不匹配则打印实读 ID。初始化写入失败会打印表项、寄存器和错误码。检测或初始化失败时使传感器进入休眠并关闭 MCLK，不影响 LCD Home。若接着摄像头仍读失败，先检查供电、SCCB 上拉、MCLK 和复位时序。
+- 寄存器表和芯片 ID 检测流程来自 [Camemake GC2145 ESP32 DVP Driver](https://github.com/Camemake/GC2145_ESP32_DVP_DRIVER/tree/98530bc88d3f7cee435204521854ce7e8eced37b)（上游 README 标注 MIT）。移植使用 BK7258 的时钟、GPIO、I2C 与日志接口，不引入 `esp32-camera` 或 ESP32 的 DVP 捕获代码。
 
 ## 本机编译
 
@@ -76,4 +83,4 @@ stty -F "$PORT" 115200 raw -echo -crtscts
 timeout 20 cat "$PORT"
 ```
 
-留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (LCD only)`。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
+留意 CP 的 `Requesting AP boot`、AP 的 `READY: AtomCam BK7258 AP`、`ZJY280KP-IF36 320x240 landscape` 和 `LVGL Home started (LCD only)`。建议分别在断电接入和断电移除 GC2145 后观察启动串口：接入时应出现检测及初始化成功日志，未接时应出现未检测警告，两种情况下都应进入 Home。检查背光、横屏文字边缘和四角是否正常；串口日志本身不代表 LCD 刷新正常。若轮廓位置正确但颜色异常，优先检查 FPC 上的 RGB565 两字节顺序和数据位；若有散点或断行，优先检查 WR 周期、数据建立/保持时间及 FPC 接触。
