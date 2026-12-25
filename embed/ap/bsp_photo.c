@@ -5,35 +5,21 @@
 #include "storage.h"
 
 #include <components/log.h>
-#include <limits.h>
+#include "photo_jpeg.h"
 #include <os/os.h>
 #include <stdio.h>
 
 #define TAG "AtomCam photo"
-/* A sector-aligned pixel offset permits direct multi-sector FatFs writes. */
-#define BMP_PIXEL_OFFSET 512u
 #define PHOTO_CHUNK_BYTES (16u * 1024u)
 #define PHOTO_PROGRESS_MS 2000u
 #define PHOTO_TF_BUDGET_MS 20000u
 /* Allow for SPI1 clock fallback and card programming latency. */
 #define PHOTO_NAND_BUDGET_MS 60000u
-#define PATH_BYTES 32u /* 1:/photo/IMG4294967294.BMP plus NUL */
+#define PATH_BYTES 32u /* 1:/photo/IMG4294967294.JPG plus NUL */
 
 static bsp_photo_cb_t photo_callback;
 static void *photo_user;
 static bool initialized;
-
-static void put_le16(uint8_t *dst, uint16_t value)
-{
-    dst[0] = (uint8_t)value;
-    dst[1] = (uint8_t)(value >> 8);
-}
-
-static void put_le32(uint8_t *dst, uint32_t value)
-{
-    put_le16(dst, (uint16_t)value);
-    put_le16(dst + 2, (uint16_t)(value >> 16));
-}
 
 static FRESULT write_all(FIL *file, const void *data, UINT bytes)
 {
@@ -60,45 +46,19 @@ static void report_write_progress(uint32_t done, uint32_t size, save_clock_t clo
     }
 }
 
-static FRESULT write_bmp(FIL *file, const bsp_camera_frame_t *frame, UINT row, UINT stride,
-                         save_clock_t clock)
+static FRESULT write_jpeg(FIL *file, const uint8_t *data, uint32_t size, save_clock_t clock)
 {
-    const uint32_t image_size = stride * (uint32_t)frame->height;
-    uint8_t header[BMP_PIXEL_OFFSET] = {'B', 'M'};
-    put_le32(header + 2, BMP_PIXEL_OFFSET + image_size);
-    put_le32(header + 10, BMP_PIXEL_OFFSET);
-    put_le32(header + 14, 40); /* BITMAPINFOHEADER, uncompressed BGR24 */
-    put_le32(header + 18, (uint32_t)frame->width);
-    put_le32(header + 22, 0u - (uint32_t)frame->height); /* top-down, in capture order */
-    put_le16(header + 26, 1); /* planes */
-    put_le16(header + 28, 24);
-    put_le32(header + 34, image_size);
-
-    FRESULT ret = write_all(file, header, sizeof(header));
     uint32_t last = rtos_get_time();
-    if (stride == row) {
-        for (uint32_t offset = 0; ret == FR_OK && offset < image_size;) {
-            if (save_timed_out(clock)) return FR_TIMEOUT;
-            uint32_t left = image_size - offset;
-            /* Finish the first 16 KiB window after the BMP header. FatFs
-             * splits at power-of-two cluster boundaries; keep later calls
-             * aligned so they don't leave a single sector at each boundary. */
-            UINT chunk = offset ? PHOTO_CHUNK_BYTES : PHOTO_CHUNK_BYTES - BMP_PIXEL_OFFSET;
-            if (chunk > left) chunk = left;
-            ret = write_all(file, frame->data + offset, chunk);
-            offset += chunk;
-            if (ret == FR_OK) report_write_progress(offset, image_size, clock, &last);
-        }
-    } else {
-        static const uint8_t padding[3];
-        for (int y = 0; ret == FR_OK && y < frame->height; ++y) {
-            if (save_timed_out(clock)) return FR_TIMEOUT;
-            ret = write_all(file, frame->data + (size_t)y * row, row);
-            if (ret == FR_OK) ret = write_all(file, padding, stride - row);
-            if (ret == FR_OK) report_write_progress((uint32_t)(y + 1) * stride, image_size, clock, &last);
-        }
+    for (uint32_t offset = 0; offset < size;) {
+        if (save_timed_out(clock)) return FR_TIMEOUT;
+        UINT chunk = size - offset;
+        if (chunk > PHOTO_CHUNK_BYTES) chunk = PHOTO_CHUNK_BYTES;
+        FRESULT ret = write_all(file, data + offset, chunk);
+        if (ret != FR_OK) return ret;
+        offset += chunk;
+        report_write_progress(offset, size, clock, &last);
     }
-    return ret;
+    return FR_OK;
 }
 
 /* Storage lock is held for the whole transaction (including cleanup). This
@@ -125,7 +85,7 @@ static FRESULT create_staging_file(unsigned drive, FIL *file, char *path, char *
         unsigned id;
         ret = photo_reserve_id(drive, fs->id, dir, &id);
         if (ret != FR_OK) return ret;
-        (void)snprintf(path, PATH_BYTES, "%u:/photo/IMG%05u.BMP", drive, id);
+        (void)snprintf(path, PATH_BYTES, "%u:/photo/IMG%05u.JPG", drive, id);
         ret = f_stat(path, NULL);
         if (ret == FR_OK) continue;
         if (ret != FR_NO_FILE) return ret;
@@ -190,16 +150,20 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
 {
     if (!initialized || !frame || !frame->data || frame->width <= 0 || frame->height <= 0) return -1;
 
-    const uint64_t row = (uint64_t)frame->width * 3u;
-    const uint64_t stride = (row + 3u) & ~(uint64_t)3u;
-    if (stride > UINT_MAX || stride * frame->height > UINT32_MAX - BMP_PIXEL_OFFSET ||
-        row * frame->height > frame->size) return -1;
-
     const uint32_t started = rtos_get_time();
     if (!atomcam_storage_try_acquire()) {
         BK_LOGW(TAG, "Photo save skipped: storage busy\r\n");
         return -1;
     }
+    frame_buffer_t *jpeg = photo_jpeg_encode(frame);
+    if (!jpeg) {
+        atomcam_storage_release();
+        BK_LOGW(TAG, "Hardware JPEG encoding failed\r\n");
+        return -1;
+    }
+    uint32_t bytes = jpeg->length;
+    BK_LOGI(TAG, "JPEG encoded: %u bytes in %u ms\r\n", (unsigned)bytes,
+            (unsigned)(rtos_get_time() - started));
     unsigned drive = photo_drive(preference);
     const save_clock_t clock = {started, drive == ATOMCAM_STORAGE_INTERNAL_DRIVE
                                           ? PHOTO_NAND_BUDGET_MS : PHOTO_TF_BUDGET_MS};
@@ -220,7 +184,7 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
         if (ret == FR_OK) {
             stage = "write";
             phase_started = rtos_get_time();
-            ret = write_bmp(&file, frame, (UINT)row, (UINT)stride, clock);
+            ret = write_jpeg(&file, jpeg->frame, bytes, clock);
             write_ms = rtos_get_time() - phase_started;
             phase_started = rtos_get_time();
             if (ret == FR_OK) {
@@ -262,6 +226,7 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
             }
         }
     }
+    frame_buffer_encode_free(jpeg);
     const atomcam_nand_stats_t stats = atomcam_nand_stats();
     atomcam_storage_release();
 
@@ -285,7 +250,6 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
                 drive, elapsed >= clock.budget ? "timeout" : "failed", stage, (int)ret, elapsed);
         return -1;
     }
-    uint32_t bytes = BMP_PIXEL_OFFSET + stride * frame->height;
     unsigned kib_s = elapsed ? (unsigned)((uint64_t)bytes * 1000 / elapsed / 1024) : 0;
     BK_LOGI(TAG, "Photo saved: %s (%u ms, %u KiB/s)\r\n", path, elapsed, kib_s);
     if (photo_callback) {

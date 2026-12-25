@@ -28,7 +28,8 @@ static uint32_t after_name(const char *name)
         if (n > (UINT32_MAX - digit) / 10u) return 0;
         n = n * 10u + digit;
     }
-    if (p - name < 8 || (strcasecmp(p, ".BMP") && strcasecmp(p, ".TMP"))) return 0;
+    if (p - name < 8 || (strcasecmp(p, ".BMP") && strcasecmp(p, ".JPG") &&
+                         strcasecmp(p, ".JPEG") && strcasecmp(p, ".TMP"))) return 0;
     return n == UINT32_MAX ? n : n + 1;
 }
 

@@ -1,12 +1,13 @@
 #include "gallery_media.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "storage.h"
+#include "photo_jpeg.h"
+#include "photo_pixels.h"
 #include "thumbnail_geometry.h"
 #include <os/mem.h>
 #include <os/os.h>
 
-/* GC2145 captures fit in these source bounds. Never allocate a full source
- * image; the only decode workspace is one BGR scanline. */
+/* Legacy BMP files are sampled a scanline at a time. */
 #define BMP_MAX_DIM 2048u
 #define BMP_MAX_PIXEL_OFFSET 4096u
 #define PHOTO_MAX_SIDE 320
@@ -41,31 +42,51 @@ static bool read_exact(FIL * file, void * data, UINT size)
     return f_read(file, data, size, &read) == FR_OK && read == size;
 }
 
-static lv_image_dsc_t * load_bmp(const char * path, int out_w, int out_h, bool thumbnail)
+static lv_image_dsc_t * load_photo(const char * path, int out_w, int out_h, bool thumbnail)
 {
     if(!atomcam_storage_acquire()) return NULL;
     lv_image_dsc_t * image = NULL;
     uint8_t * row = NULL;
+    frame_buffer_t * yuv = NULL;
     FIL file;
     if(__atomic_load_n(&state, __ATOMIC_RELAXED) == ABANDONED ||
        f_open(&file, path, FA_READ) != FR_OK) goto unlock;
 
     bool ok = false;
     uint8_t h[54];
-    if(!read_exact(&file, h, sizeof(h)) || h[0] != 'B' || h[1] != 'M' ||
-       read_le16(h + 26) != 1 || read_le16(h + 28) != 24 || read_le32(h + 30) != 0) goto close;
+    if(!read_exact(&file, h, sizeof(h))) goto close;
+    uint32_t width, height, pixel_offset = 0, row_stride = 0;
+    bool top_down = true;
+    if(h[0] == 0xff && h[1] == 0xd8) {
+        if(f_size(&file) > PHOTO_JPEG_MAX_BYTES) goto close;
+        UINT size = (UINT)f_size(&file);
+        frame_buffer_t * jpeg = frame_buffer_encode_malloc(size + PHOTO_JPEG_PADDING);
+        if(!jpeg) goto close;
+        jpeg->length = size;
+        memcpy(jpeg->frame, h, sizeof(h));
+        if(read_exact(&file, jpeg->frame + sizeof(h), size - sizeof(h)) &&
+           __atomic_load_n(&state, __ATOMIC_RELAXED) != ABANDONED)
+            yuv = photo_jpeg_decode(jpeg);
+        frame_buffer_encode_free(jpeg);
+        if(!yuv) goto close;
+        width = yuv->width;
+        height = yuv->height;
+    } else {
+        if(h[0] != 'B' || h[1] != 'M' ||
+           read_le16(h + 26) != 1 || read_le16(h + 28) != 24 || read_le32(h + 30) != 0) goto close;
 
-    uint32_t pixel_offset = read_le32(h + 10);
-    uint32_t dib_size = read_le32(h + 14);
-    uint32_t width = read_le32(h + 18);
-    uint32_t height = read_le32(h + 22);
-    bool top_down = (height & 0x80000000u) != 0;
-    if(top_down) height = 0u - height;
-    if(pixel_offset < sizeof(h) || pixel_offset > BMP_MAX_PIXEL_OFFSET ||
-       dib_size < 40 || dib_size > pixel_offset - 14 || width == 0 || width > BMP_MAX_DIM ||
-       height == 0 || height > BMP_MAX_DIM) goto close;
-    uint32_t row_stride = (width * 3u + 3u) & ~3u;
-    if(pixel_offset + row_stride * height > f_size(&file)) goto close;
+        pixel_offset = read_le32(h + 10);
+        uint32_t dib_size = read_le32(h + 14);
+        width = read_le32(h + 18);
+        height = read_le32(h + 22);
+        top_down = (height & 0x80000000u) != 0;
+        if(top_down) height = 0u - height;
+        if(pixel_offset < sizeof(h) || pixel_offset > BMP_MAX_PIXEL_OFFSET ||
+           dib_size < 40 || dib_size > pixel_offset - 14 || width == 0 || width > BMP_MAX_DIM ||
+           height == 0 || height > BMP_MAX_DIM) goto close;
+        row_stride = (width * 3u + 3u) & ~3u;
+        if(pixel_offset + row_stride * height > f_size(&file)) goto close;
+    }
 
     thumbnail_crop_t crop = {0, 0, (int)width, (int)height};
     if(thumbnail) {
@@ -82,8 +103,8 @@ static lv_image_dsc_t * load_bmp(const char * path, int out_w, int out_h, bool t
     uint32_t size = stride * (uint32_t)out_h;
     image = psram_malloc(sizeof(*image) + PIXEL_ALIGN - 1u + size);
     /* FatFs can forward aligned sectors directly to the storage driver. */
-    row = os_malloc((size_t)crop.width * 3u);
-    if(!image || !row) goto close;
+    if(!yuv) row = os_malloc((size_t)crop.width * 3u);
+    if(!image || (!yuv && !row)) goto close;
 
     uint8_t * pixels = (uint8_t *)(((uintptr_t)(image + 1) + PIXEL_ALIGN - 1u) & ~(uintptr_t)(PIXEL_ALIGN - 1u));
     *image = (lv_image_dsc_t){
@@ -99,13 +120,18 @@ static lv_image_dsc_t * load_bmp(const char * path, int out_w, int out_h, bool t
         if(__atomic_load_n(&state, __ATOMIC_RELAXED) == ABANDONED) goto close;
         int y = top_down ? i : out_h - 1 - i;
         int src_y = crop.y + y * crop.height / out_h;
+        uint16_t * dst = (uint16_t *)(pixels + y * stride);
+        if(yuv) {
+            const uint8_t * src = yuv->frame + (size_t)src_y * width * 2;
+            for(int x = 0; x < out_w; x++) dst[x] = jpeg_pixel(src, crop.x + x * crop.width / out_w);
+            continue;
+        }
         int file_y = top_down ? src_y : (int)height - 1 - src_y;
         if(file_y != prev_file_y) {
             FSIZE_t offset = pixel_offset + (uint32_t)file_y * row_stride + (uint32_t)crop.x * 3u;
             if(f_lseek(&file, offset) != FR_OK || !read_exact(&file, row, (UINT)crop.width * 3u)) goto close;
             prev_file_y = file_y;
         }
-        uint16_t * dst = (uint16_t *)(pixels + y * stride);
         for(int x = 0; x < out_w; x++) {
             const uint8_t * bgr = row + (x * crop.width / out_w) * 3;
             dst[x] = (uint16_t)(((bgr[2] >> 3) << 11) | ((bgr[1] >> 2) << 5) | (bgr[0] >> 3));
@@ -116,6 +142,7 @@ static lv_image_dsc_t * load_bmp(const char * path, int out_w, int out_h, bool t
 close:
     if(f_close(&file) != FR_OK) ok = false;
     if(row) os_free(row);
+    if(yuv) frame_buffer_display_free(yuv);
     if(!ok && image) { os_free(image); image = NULL; }
 unlock:
     atomcam_storage_release();
@@ -136,7 +163,7 @@ static gallery_media_result_t execute_job(void)
         }
         case GALLERY_MEDIA_THUMBNAIL:
         case GALLERY_MEDIA_PHOTO: {
-            lv_image_dsc_t * image = load_bmp(job.path, job.width, job.height, job.op == GALLERY_MEDIA_THUMBNAIL);
+            lv_image_dsc_t * image = load_photo(job.path, job.width, job.height, job.op == GALLERY_MEDIA_THUMBNAIL);
             if(image) return (gallery_media_result_t){0, image};
             break;
         }

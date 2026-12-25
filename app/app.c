@@ -8,6 +8,7 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 #ifdef ATOMCAM_EMBEDDED
 #include "photo_job.h"
+#include "photo_pixels.h"
 #include "ui_port.h"
 #endif
 #include "bsp_camera.h"
@@ -246,8 +247,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                 if(camera_active) camera_ui_show_status("Storage slow - hold shutter to exit", lv_color_hex(0xffd580));
                 else if(main_ui_is_visible()) status_bar_set_title("Home | Storage still busy");
             }
-            /* Keep the last preview, and leave the bus to the storage worker. */
-            return;
+            /* The camera worker resumes DVP independently of the file write. */
         }
     }
 #endif
@@ -285,10 +285,15 @@ static void camera_update_timer_cb(lv_timer_t * timer)
         }
 #endif
         int cam_w = frame.width, cam_h = frame.height;
+#ifdef ATOMCAM_EMBEDDED
+        const size_t pixel_bytes = 2;
+#else
+        const size_t pixel_bytes = 3;
+#endif
         uint32_t out_w = 0, out_h = 0;
         if(cam_w > 0 && cam_h > 0 && preview_width > 0 && preview_height > 0 &&
-           frame.data && (size_t)cam_w <= SIZE_MAX / 3 / (size_t)cam_h &&
-           frame.size >= (size_t)cam_w * cam_h * 3) {
+           frame.data && (size_t)cam_w <= SIZE_MAX / pixel_bytes / (size_t)cam_h &&
+           frame.size >= (size_t)cam_w * cam_h * pixel_bytes) {
             if((uint64_t)preview_width * cam_h <= (uint64_t)preview_height * cam_w) {
                 out_w = preview_width;
                 out_h = (uint64_t)cam_h * out_w / cam_w;
@@ -312,13 +317,14 @@ static void camera_update_timer_cb(lv_timer_t * timer)
             }
             if(camera_draw_buf) {
                 for(uint32_t y = 0; y < out_h; y++) {
-                    const uint8_t * src = frame.data + (size_t)((uint64_t)y * cam_h / out_h) * cam_w * 3;
+                    const uint8_t * src = frame.data + (size_t)((uint64_t)y * cam_h / out_h) * cam_w * pixel_bytes;
                     uint8_t * dst = camera_draw_buf->data + (size_t)y * camera_draw_buf->header.stride;
                     for(uint32_t x = 0; x < out_w; x++) {
-                        const uint8_t * px = src + (size_t)((uint64_t)x * cam_w / out_w) * 3;
+                        uint32_t sx = (uint64_t)x * cam_w / out_w;
 #ifdef ATOMCAM_EMBEDDED
-                        ((uint16_t *)dst)[x] = ((px[2] >> 3) << 11) | ((px[1] >> 2) << 5) | (px[0] >> 3);
+                        ((uint16_t *)dst)[x] = camera_pixel(src, sx);
 #else
+                        const uint8_t * px = src + sx * 3;
                         memcpy(dst + x * 3, px, 3);
 #endif
                     }
@@ -330,7 +336,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                     lv_image_set_src(image, camera_draw_buf);
 #ifdef ATOMCAM_EMBEDDED
                     preview_waiting = false;
-                    camera_ui_show_status("", lv_color_hex(0xffffff));
+                    if(!photo_saving) camera_ui_show_status("", lv_color_hex(0xffffff));
 #endif
                 }
                 else {
@@ -342,7 +348,6 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 #ifdef ATOMCAM_EMBEDDED
         if(photo_requested) {
             photo_requested = false;
-            bsp_camera_stop();
             photo_started_at = lv_tick_get();
             photo_slow = false;
             photo_saving = atomcam_photo_submit(&frame);

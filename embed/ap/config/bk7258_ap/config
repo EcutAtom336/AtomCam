@@ -935,6 +935,7 @@ CONFIG_H264_FRAME_SIZE=102400
 #
 # JPEG encoder service
 #
+# CONFIG_JPEG_ENCODER is not set
 # end of JPEG encoder service
 
 #
@@ -1253,7 +1254,7 @@ CONFIG_DMA_LOGIC_CHAN_ID_MIN=0
 #
 # JPEG_ENC
 #
-# CONFIG_JPEGENC_HW is not set
+CONFIG_JPEGENC_HW=y
 # end of JPEG_ENC
 
 #

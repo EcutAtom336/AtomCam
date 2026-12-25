@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/* Packed BGR24: three bytes per pixel in blue, green, red order, with no
+/* Embedded: packed UYVY (Cb,Y0,Cr,Y1); simulator: packed BGR24. No
  * row padding. size is the number of bytes in data. The caller owns data
  * after a successful capture and must release it with bsp_camera_free(),
  * including after stopping or deinitializing the camera. */

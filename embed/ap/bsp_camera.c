@@ -1,5 +1,7 @@
 #include "bsp_camera.h"
 #include "atomcam_gc2145.h"
+#include "photo_jpeg.h"
+#include "yuv_buf_hal.h"
 
 #include <components/system.h>
 #include <driver/gpio.h>
@@ -23,7 +25,6 @@
 #define HEIGHT ATOMCAM_GC2145_HEIGHT
 #define PIXELS (WIDTH * HEIGHT)
 #define RAW_BYTES (PIXELS * 2u)
-#define BGR_BYTES (PIXELS * 3u)
 #define CACHE_LINE_BYTES 32u /* frame_buffer_display_malloc uses 32-byte alignment. */
 #define RAW_COUNT 3
 #define WAIT_MS 1500u
@@ -48,6 +49,9 @@ static const struct {
  * conversion or blocking waits inside these sections or the hardware ISR. */
 static struct {
     frame_buffer_t *raw[RAW_COUNT];
+    beken_semaphore_t encoded;
+    const uint8_t *encode_src;
+    frame_buffer_t *encode_result;
     beken_semaphore_t wake;
     beken_semaphore_t joined;
     uint8_t *latest;
@@ -99,7 +103,15 @@ static void dvp_error(yuv_buf_unit_t unit, void *arg)
     rtos_exit_critical(irq);
 }
 
-static void dvp_stop(void)
+static const yuv_buf_config_t preview_config = {
+    .work_mode = YUV_MODE,
+    .mclk_div = YUV_MCLK_DIV_3,
+    .x_pixel = WIDTH / 8u,
+    .y_pixel = HEIGHT / 8u,
+    .yuv_mode_cfg = {YUV_FORMAT_YUYV, SYNC_HIGH_LEVEL, SYNC_HIGH_LEVEL},
+};
+
+static void dvp_pause(void)
 {
     /* The SDK ISR toggles YUV_MODE on VSYNC. Both the ISR and this worker
      * run on CPU0, so mask the source before stopping and resetting YUV.
@@ -109,6 +121,12 @@ static void dvp_stop(void)
     sys_drv_int_group2_disable(YUV_BUF_INTERRUPT_CTRL_BIT);
     (void)bk_yuv_buf_start(UNKNOW_MODE);
     (void)bk_yuv_buf_stop(YUV_MODE);
+}
+
+static void dvp_stop(void)
+{
+    dvp_pause();
+    photo_encoder_close();
     (void)bk_yuv_buf_deinit();
 }
 
@@ -123,15 +141,12 @@ static bk_err_t dvp_start(void)
         flush_dcache(words, RAW_BYTES);
 #endif
     }
-    const yuv_buf_config_t config = {
-        .work_mode = YUV_MODE,
-        .mclk_div = YUV_MCLK_DIV_3,
-        .x_pixel = WIDTH / 8u,
-        .y_pixel = HEIGHT / 8u,
-        .yuv_mode_cfg = {YUV_FORMAT_YUYV, SYNC_HIGH_LEVEL, SYNC_HIGH_LEVEL},
-    };
-    bk_err_t ret = bk_yuv_buf_init(&config);
-    if (ret != BK_OK) return ret;
+    if (!photo_encoder_open()) BK_LOGW(TAG, "JPEG unavailable, will retry on shutter\r\n");
+    bk_err_t ret = bk_yuv_buf_init(&preview_config);
+    if (ret != BK_OK) {
+        photo_encoder_close();
+        return ret;
+    }
 
     cam.pending = -1;
     cam.reading = -1;
@@ -180,26 +195,53 @@ static void log_frame_error(const char *message)
     BK_LOGW(TAG, "%s: eof=%u err=%u\r\n", message, eof, errors);
 }
 
-static inline uint8_t clip(int v)
+/* Only the CPU0 worker touches YUV_BUF. The save worker holds the storage
+ * lock and retains the source until this synchronous handoff completes. */
+frame_buffer_t *photo_jpeg_encode(const bsp_camera_frame_t *frame)
 {
-    v >>= 8;
-    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    if (!cam.initialized || !frame || !frame->data || frame->width != WIDTH || frame->height != HEIGHT ||
+        frame->size < RAW_BYTES || ((uintptr_t)frame->data & 3)) return NULL;
+    uint32_t irq = rtos_enter_critical();
+    cam.encode_src = frame->data;
+    rtos_exit_critical(irq);
+    (void)rtos_set_semaphore(&cam.wake);
+    (void)rtos_get_semaphore(&cam.encoded, BEKEN_WAIT_FOREVER);
+    return cam.encode_result;
 }
 
-static void uyvy_to_bgr(const uint8_t *src, uint8_t *dst)
+static void pause_at_frame_boundary(void)
 {
-    /* BT.601 studio-range: Cb, Y0, Cr, Y1 in PSRAM address order. */
-    for (unsigned i = 0; i < PIXELS / 2u; ++i, src += 4, dst += 6) {
-        const int u = src[0] - 128;
-        const int v = src[2] - 128;
-        const int b = 516 * u + 128;
-        const int g = -100 * u - 208 * v + 128;
-        const int r = 409 * v + 128;
-        const int y0 = 298 * (src[1] > 16 ? src[1] - 16 : 0);
-        const int y1 = 298 * (src[3] > 16 ? src[3] - 16 : 0);
-        dst[0] = clip(y0 + b); dst[1] = clip(y0 + g); dst[2] = clip(y0 + r);
-        dst[3] = clip(y1 + b); dst[4] = clip(y1 + g); dst[5] = clip(y1 + r);
+    /* A missing sensor must not strand an already captured photo. */
+    uint32_t start = rtos_get_time();
+    uint32_t irq = rtos_enter_critical();
+    unsigned eof = cam.eof_count;
+    for (;;) {
+        bool ready = cam.eof_count != eof || !cam.requested || cam.quit;
+        rtos_exit_critical(irq);
+        uint32_t elapsed = rtos_get_time() - start;
+        if (ready || elapsed >= 100 || rtos_get_semaphore(&cam.wake, 100 - elapsed) != BK_OK) break;
+        irq = rtos_enter_critical();
     }
+    dvp_pause();
+}
+
+static bk_err_t dvp_resume(void)
+{
+    /* Reconfigure only YUV_BUF registers. Keep clocks, ISRs, DMA allocation
+     * and JPEG tables live. No VSYNC may see the HAL's default PSRAM base. */
+    yuv_buf_hal_t hal;
+    if (yuv_buf_hal_init(&hal) != BK_OK) return BK_FAIL;
+    yuv_buf_hal_set_global_ctrl(&hal);
+    if (yuv_buf_hal_set_yuv_mode_config(&hal, &preview_config) != BK_OK) return BK_FAIL;
+    cam.pending = cam.reading = -1;
+    cam.dma = 0;
+    cam.discard = 1; /* Only the partial frame overlapping the switch. */
+    cam.eof_count = cam.error_count = 0;
+    if (bk_yuv_buf_set_em_base_addr((uintptr_t)cam.raw[0]->frame) != BK_OK) return BK_FAIL;
+    yuv_buf_hal_clear_interrupt_status(&hal, yuv_buf_hal_get_interrupt_status(&hal));
+    if (bk_yuv_buf_start(YUV_MODE) != BK_OK) return BK_FAIL;
+    sys_drv_int_group2_enable(YUV_BUF_INTERRUPT_CTRL_BIT);
+    return BK_OK;
 }
 
 static void camera_worker(beken_thread_arg_t arg)
@@ -215,7 +257,41 @@ static void camera_worker(beken_thread_arg_t arg)
         bool quit = cam.quit;
         bool requested = cam.requested && !cam.fault && !quit;
         uint32_t generation = cam.generation;
+        const uint8_t *src = cam.encode_src;
+        cam.encode_src = NULL;
         rtos_exit_critical(irq);
+
+        if (src) {
+            /* The UI may have exited while the writer waited for photo IDs.
+             * In that case encode the owned frame without starting preview. */
+            bool available = running || bk_yuv_buf_init(&preview_config) == BK_OK;
+            cam.encode_result = available ? photo_encoder_prepare(src) : NULL;
+            if (cam.encode_result) {
+                if (running) pause_at_frame_boundary();
+                else dvp_pause();
+                uint32_t paused = rtos_get_time();
+                if (!photo_encoder_run(src, cam.encode_result)) {
+                    frame_buffer_encode_free(cam.encode_result);
+                    cam.encode_result = NULL;
+                }
+                irq = rtos_enter_critical();
+                bool resume = running && cam.requested && !cam.quit && cam.generation == stream_generation;
+                rtos_exit_critical(irq);
+                if (resume && dvp_resume() == BK_OK) {
+                    waiting_for_frame = true;
+                    restarted = logged_bad_frame = false;
+                    started_at = rtos_get_time();
+                    BK_LOGI(TAG, "DVP switched back after %u ms\r\n", (unsigned)(started_at - paused));
+                } else {
+                    dvp_stop();
+                    running = false; /* Retry cold start only if still requested. */
+                }
+            } else if (available && !running) {
+                dvp_stop();
+            }
+            (void)rtos_set_semaphore(&cam.encoded);
+            continue;
+        }
 
         if (running && (!requested || stream_generation != generation)) {
             dvp_stop();
@@ -273,9 +349,11 @@ static void camera_worker(beken_thread_arg_t arg)
 #endif
         bool valid = raw_frame_valid(frame->frame);
         if (valid) {
+            if (waiting_for_frame)
+                BK_LOGI(TAG, "DVP first valid frame in %u ms\r\n", (unsigned)(rtos_get_time() - started_at));
             waiting_for_frame = logged_bad_frame = false;
-            if (!spare) spare = bk_psram_frame_buffer_malloc(PSRAM_HEAP_YUV, BGR_BYTES);
-            if (spare) uyvy_to_bgr(frame->frame, spare);
+            if (!spare) spare = bk_psram_frame_buffer_malloc(PSRAM_HEAP_YUV, RAW_BYTES);
+            if (spare) os_memcpy(spare, frame->frame, RAW_BYTES);
         } else if (!logged_bad_frame) {
             logged_bad_frame = true;
             log_frame_error("Rejected DVP frame");
@@ -299,6 +377,7 @@ static void camera_worker(beken_thread_arg_t arg)
 
 static void release_camera_resources(void)
 {
+    if (cam.encoded) (void)rtos_deinit_semaphore(&cam.encoded);
     if (cam.wake) (void)rtos_deinit_semaphore(&cam.wake);
     if (cam.joined) (void)rtos_deinit_semaphore(&cam.joined);
     for (unsigned i = 0; i < RAW_COUNT; ++i) {
@@ -335,6 +414,8 @@ int bsp_camera_init(void)
             goto fail;
         }
     }
+    ret = rtos_init_semaphore_ex(&cam.encoded, 1, 0);
+    if (ret != BK_OK) goto fail;
     ret = rtos_init_semaphore(&cam.wake, 1);
     if (ret != BK_OK) goto fail;
     ret = rtos_init_semaphore(&cam.joined, 1);
@@ -346,10 +427,10 @@ int bsp_camera_init(void)
     cam.requested = false;
 #if CONFIG_FREERTOS_SMP
     ret = rtos_core0_create_thread(NULL, BEKEN_APPLICATION_PRIORITY - 1, "atomcam_dvp",
-                                  camera_worker, 3072, NULL);
+                                  camera_worker, 6144, NULL);
 #else
     ret = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY - 1, "atomcam_dvp",
-                            camera_worker, 3072, NULL);
+                            camera_worker, 6144, NULL);
 #endif
     if (ret != BK_OK) goto fail;
     cam.initialized = true;
@@ -391,7 +472,7 @@ int bsp_camera_capture(bsp_camera_frame_t *frame)
     if (start) (void)rtos_set_semaphore(&cam.wake);
     if (!data) return -1; /* No fresh frame: never wait in the LVGL task. */
 
-    *frame = (bsp_camera_frame_t){(int)WIDTH, (int)HEIGHT, data, BGR_BYTES};
+    *frame = (bsp_camera_frame_t){(int)WIDTH, (int)HEIGHT, data, RAW_BYTES};
     return 0;
 }
 

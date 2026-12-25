@@ -25,7 +25,7 @@ void bsp_photo_deinit(void);
  * Calls must be serialized by the caller. */
 void bsp_photo_set_callback(bsp_photo_cb_t cb, void * user_data);
 
-/* Save a packed BGR24 frame with an automatically generated filename.
+/* Save a native camera frame with an automatically generated filename.
  * The frame and its data must remain valid until this call returns.
  * Returns 0 on success or -1 on error. */
 int bsp_photo_save(const bsp_camera_frame_t * frame);

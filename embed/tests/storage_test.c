@@ -117,7 +117,10 @@ int main(void)
     mount_disk(1, true);
     expect(1, 317);
     mount_disk(1, true);
-    touch("1:/photo/IMG4294967293.BMP");
+    touch("1:/photo/IMG00500.JPEG");
+    expect(1, 501);
+    mount_disk(1, true);
+    touch("1:/photo/img4294967293.jpg");
     expect(1, UINT32_MAX - 1);
     assert(photo_reserve_id(1, fs[1].id, dir[1], &id) == FR_DENIED);
     puts("Storage tests passed");
