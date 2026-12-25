@@ -7,12 +7,40 @@ static enum { IDLE, WRITING, SAVED, FAILED } state;
 static bsp_camera_frame_t pending;
 static int pending_preference;
 
+static bool preparing;
+
+static void prepare_worker(beken_thread_arg_t arg)
+{
+    atomcam_photo_prepare_on((int)(uintptr_t)arg);
+    __atomic_store_n(&preparing, false, __ATOMIC_RELEASE);
+    rtos_delete_thread(NULL);
+}
+
+void atomcam_photo_prepare(void)
+{
+    /* Only the UI starts jobs. Never start preparation behind a queued save. */
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != IDLE ||
+        __atomic_load_n(&preparing, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&preparing, true, __ATOMIC_RELEASE);
+    if (rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "photo_ids", prepare_worker,
+                           6144, (void *)(uintptr_t)app_config.media_storage) != BK_OK)
+        __atomic_store_n(&preparing, false, __ATOMIC_RELEASE);
+}
+
+static void wait_for_prepare(void)
+{
+    while (__atomic_load_n(&preparing, __ATOMIC_ACQUIRE)) rtos_delay_milliseconds(5);
+}
+
 static void save_worker(beken_thread_arg_t arg)
 {
     (void)arg;
     /* Pairs with submit's publication of the owned frame. */
     int result = -1;
     if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == WRITING) {
+        /* An immediate shutter press must not fail the storage try-lock
+         * because of our own reservation. Only this worker waits, not LVGL. */
+        wait_for_prepare();
         result = atomcam_photo_save_on(&pending, pending_preference);
         bsp_camera_free(&pending);
     }
@@ -46,5 +74,6 @@ int atomcam_photo_poll(void)
 
 void atomcam_photo_drain(void)
 {
+    wait_for_prepare();
     while (atomcam_photo_poll() == 0) rtos_delay_milliseconds(10);
 }

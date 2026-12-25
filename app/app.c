@@ -450,6 +450,7 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
             camera_active = true;
             camera_ui_show();
 #ifdef ATOMCAM_EMBEDDED
+            atomcam_photo_prepare();
             preview_waiting = true;
             preview_started_at = lv_tick_get();
             camera_ui_show_status(photo_saving ? (photo_slow ? "Storage still busy" : "Saving...")

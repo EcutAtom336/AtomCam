@@ -56,6 +56,15 @@ bool atomcam_storage_try_acquire(void);
 void atomcam_storage_limit_io(uint32_t started_ms, uint32_t budget_ms);
 void atomcam_storage_release(void);
 
+/* Per-save counters, accessed only under the storage lock. */
+typedef struct {
+    uint32_t cmd24, cmd25, single_blocks, multi_blocks;
+    uint32_t acmd23, data_busy_us, stop_busy_us, max_busy_us;
+    unsigned waits[6]; /* <100, <500, <1000, <5000, <20000, >=20000 us */
+} atomcam_nand_stats_t;
+void atomcam_nand_stats_reset(void);
+atomcam_nand_stats_t atomcam_nand_stats(void);
+
 typedef enum {
     ATOMCAM_VOLUME_ERROR,
     ATOMCAM_VOLUME_ABSENT, /* TF not inserted or removal detected */

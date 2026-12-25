@@ -216,7 +216,15 @@ static bool is_media(const char *name)
 
 static int photo_cmp_desc(const void *a, const void *b)
 {
-    return strcmp((const char *)b, (const char *)a);
+    const char *left = a, *right = b;
+    /* The minimum width is five, not a limit: IMG100000 follows IMG99999. */
+    size_t prefix = MEDIA_PREFIX_LEN + 3;
+    if (!strncmp(left, right, prefix) && !strncmp(left + MEDIA_PREFIX_LEN, "IMG", 3)) {
+        size_t l = strspn(left + prefix, "0123456789");
+        size_t r = strspn(right + prefix, "0123456789");
+        if (l && r && l != r) return l > r ? -1 : 1;
+    }
+    return strcmp(right, left);
 }
 
 static FRESULT list_photos_on_volume(unsigned drive, char paths[][BSP_STORAGE_PHOTO_PATH_SIZE],

@@ -10,6 +10,8 @@
 #include <driver/sd_card.h>
 #include <driver/sdio_host.h>
 #include <driver/spi.h>
+#include <driver/aon_rtc.h>
+#include "sd_crc.h"
 #include <os/os.h>
 #include "gpio_driver.h"
 #include "sdio_ll.h"
@@ -23,7 +25,8 @@
 #define NAND_SPI_INIT_HZ 250000u
 #define NAND_SPI_XTAL_HZ 26000000u
 #define NAND_SPI_APLL_HZ 98000000u /* SDK SPI APLL setting; nominal */
-#define NAND_SPI_BURST 32u        /* fits in the 64-byte TX and RX FIFOs */
+#define NAND_SPI_SAFE_BURST 32u
+#define NAND_SPI_FULL_BURST 64u
 #define NAND_SPI_TIMEOUT_MS 5u
 #define STORAGE_PROBE_READS 3u
 #define TF_DET    GPIO_8  /* U6 mechanical detect, active low */
@@ -39,7 +42,10 @@
 #define SD_DATA_START    0xFEu
 #define SD_MULTI_WRITE_START 0xFCu
 #define SD_MULTI_WRITE_STOP  0xFDu
-#define NAND_WRITE_BATCH     8u
+#define NAND_WRITE_BATCH     32u
+#ifndef ATOMCAM_NAND_ACMD23
+#define ATOMCAM_NAND_ACMD23 1 /* Set to 0 for comparison on the same board. */
+#endif
 #define SD_WRITE_TIMEOUT_MS 500u
 /* 40 MHz passed the read probe but produced repeated non-accepted write
  * status in the SDK on this board. Keep that path for bench testing only. */
@@ -57,10 +63,16 @@ static uint32_t data_clock_hz[FF_VOLUMES]; /* selected, behind storage_mutex */
 static bool nand_block_addressed;
 static bool nand_write_protected;
 static bool nand_multi_write_unsupported;
+static bool nand_preerase = ATOMCAM_NAND_ACMD23 != 0;
 static bool nand_write_stream_unknown;
 static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
 static bool nand_spi_initialized;
 static bool nand_spi_fault;
+static unsigned nand_burst = NAND_SPI_SAFE_BURST;
+static atomcam_nand_stats_t nand_stats;
+
+void atomcam_nand_stats_reset(void) { nand_stats = (atomcam_nand_stats_t){0}; }
+atomcam_nand_stats_t atomcam_nand_stats(void) { return nand_stats; }
 static uint8_t probe_reference[SECTOR_SIZE] __attribute__((aligned(4)));
 static uint8_t probe_readback[SECTOR_SIZE] __attribute__((aligned(4)));
 static bool tf_detect_ready;
@@ -98,7 +110,7 @@ static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
 static bool nand_spi_transfer(const uint8_t *tx, uint8_t *rx, unsigned count)
 {
     while (count && !nand_spi_fault) {
-        unsigned chunk = count > NAND_SPI_BURST ? NAND_SPI_BURST : count;
+        unsigned chunk = count > nand_burst ? nand_burst : count;
         spi_ll_clear_tx_fifo(nand_hw);
         spi_ll_clear_rx_fifo(nand_hw);
         spi_ll_clear_tx_finish_int_status(nand_hw);
@@ -240,15 +252,6 @@ static uint32_t nand_spi_read_u32(void)
     return value;
 }
 
-static uint16_t sd_data_crc(uint16_t crc, uint8_t byte)
-{
-    crc ^= (uint16_t)byte << 8;
-    for (unsigned bit = 0; bit < 8; ++bit) {
-        crc = (uint16_t)((crc << 1) ^ ((crc & 0x8000u) ? 0x1021u : 0));
-    }
-    return crc;
-}
-
 /* CMD9/10 return a 16-byte register; CMD17 returns a 512-byte sector. */
 static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned len)
 {
@@ -303,6 +306,7 @@ static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
 
 static uint32_t init_onboard_nand(void)
 {
+    nand_burst = NAND_SPI_SAFE_BURST;
     data_clock_hz[DISK_NAND] = 0;
     bk_err_t ret = nand_spi_init();
     if (ret != BK_OK) {
@@ -404,6 +408,31 @@ static uint32_t init_onboard_nand(void)
         if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
             memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return 0;
     }
+    /* Verify both FIFO depths with CS high before attempting full bursts on
+     * the card. A full RX FIFO must deliver all bytes before the timeout. */
+    spi_ll_clear_tx_fifo(nand_hw);
+    bool full = true;
+    for (unsigned i = 0; i < NAND_SPI_FULL_BURST; ++i) {
+        if (!spi_ll_is_tx_fifo_wr_ready(nand_hw)) {
+            full = false;
+            break;
+        }
+        spi_ll_write_byte(nand_hw, 0xFF);
+    }
+    spi_ll_clear_tx_fifo(nand_hw);
+    nand_burst = NAND_SPI_FULL_BURST;
+    full = full && nand_spi_transfer(NULL, NULL, NAND_SPI_FULL_BURST);
+    for (unsigned i = 0; full && i < STORAGE_PROBE_READS; ++i) {
+        full = nand_read_data(17, 0, probe_readback, SECTOR_SIZE) &&
+               !memcmp(probe_reference, probe_readback, SECTOR_SIZE);
+    }
+    if (!full) {
+        nand_burst = NAND_SPI_SAFE_BURST;
+        nand_spi_fault = false;
+        if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
+            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return 0;
+    }
+    BK_LOGI(TAG, "SD NAND SPI1 burst=%u bytes\r\n", nand_burst);
     data_clock_hz[DISK_NAND] = selected;
     BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
             (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, selected);
@@ -417,6 +446,21 @@ command_failed:
 static uint32_t nand_address(LBA_t sector)
 {
     return nand_block_addressed ? sector : sector * SECTOR_SIZE;
+}
+
+/* Measure post-response and stop-token ready waits, not command setup. */
+static bool nand_program_ready(bool cleanup)
+{
+    uint32_t started = (uint32_t)bk_aon_rtc_get_us();
+    bool ready = nand_spi_wait_ready(cleanup);
+    uint32_t elapsed = (uint32_t)bk_aon_rtc_get_us() - started;
+    if (cleanup) nand_stats.stop_busy_us += elapsed;
+    else nand_stats.data_busy_us += elapsed;
+    unsigned bucket = elapsed < 100 ? 0 : elapsed < 500 ? 1 : elapsed < 1000 ? 2 :
+                      elapsed < 5000 ? 3 : elapsed < 20000 ? 4 : 5;
+    ++nand_stats.waits[bucket];
+    if (elapsed > nand_stats.max_busy_us) nand_stats.max_busy_us = elapsed;
+    return ready;
 }
 
 /* Keep CS low through data response and card busy. */
@@ -433,7 +477,10 @@ static bool nand_write_block(uint8_t token, const uint8_t *data, uint8_t *respon
     for (unsigned i = 0; i < 8 && *response == 0xFF && !nand_spi_fault; ++i) {
         *response = nand_spi_byte(0xFF);
     }
-    return nand_spi_wait_ready(false) && (*response & 0x1Fu) == 0x05u;
+    if (!nand_program_ready(false) || (*response & 0x1Fu) != 0x05u) return false;
+    if (token == SD_MULTI_WRITE_START) ++nand_stats.multi_blocks;
+    else ++nand_stats.single_blocks;
+    return true;
 }
 
 static bool nand_check_program_status(void)
@@ -452,6 +499,7 @@ static bool nand_check_program_status(void)
 
 static bool nand_write_sector(LBA_t sector, const uint8_t *data)
 {
+    ++nand_stats.cmd24;
     uint8_t r1 = nand_spi_cmd(24, nand_address(sector));
     uint8_t response = 0xFF;
     bool ok = r1 == 0 && nand_write_block(SD_DATA_START, data, &response);
@@ -464,8 +512,35 @@ static bool nand_write_sector(LBA_t sector, const uint8_t *data)
     return nand_check_program_status();
 }
 
+/* Hint only the exact span of this CMD25, never the remainder of the file.
+ * Only an explicit illegal-command response permits continuing without it. */
+static bool nand_hint_preerase(UINT count)
+{
+    uint8_t cmd = 55;
+    uint8_t r1 = nand_spi_cmd(cmd, 0);
+    nand_spi_end();
+    if (!nand_spi_fault && r1 == 0) {
+        cmd = 23;
+        r1 = nand_spi_cmd(cmd, count);
+        nand_spi_end();
+        if (!nand_spi_fault && r1 == 0) {
+            ++nand_stats.acmd23;
+            return true;
+        }
+    }
+    if (!nand_spi_fault && r1 == SD_R1_ILLEGAL) {
+        nand_preerase = false;
+        BK_LOGW(TAG, "SD NAND CMD%u unsupported; disabling ACMD23\r\n", (unsigned)cmd);
+        return true;
+    }
+    BK_LOGW(TAG, "SD NAND pre-erase CMD%u failed (R1=0x%02x)\r\n", (unsigned)cmd, (unsigned)r1);
+    return false;
+}
+
 static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
 {
+    if (nand_preerase && !nand_hint_preerase(count)) return RES_ERROR;
+    ++nand_stats.cmd25;
     uint8_t r1 = nand_spi_cmd(25, nand_address(sector));
     if (r1 != 0) {
         nand_spi_end();
@@ -489,11 +564,13 @@ static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
     }
     /* Try to close even after a deadline or data rejection. Cleanup still
      * has the card busy timeout, independent of the photo deadline. */
-    bool stopped = !nand_spi_fault && nand_spi_wait_ready(true);
+    /* A successful last block already waited for ready. On failure, wait
+     * independently of the photo deadline before issuing the stop token. */
+    bool stopped = !nand_spi_fault && (done == count || nand_program_ready(true));
     if (stopped) {
         (void)nand_spi_byte(SD_MULTI_WRITE_STOP);
         (void)nand_spi_byte(0xFF);
-        stopped = nand_spi_wait_ready(true);
+        stopped = nand_program_ready(true);
     }
     nand_spi_end();
     if (!stopped || nand_spi_fault) {
@@ -786,7 +863,8 @@ static FRESULT mount_volume(BYTE drive, const char *path)
         if (sync != RES_OK) ret = sync == RES_NOTRDY ? FR_NOT_READY : FR_DISK_ERR;
     }
     if (ret == FR_OK) {
-        BK_LOGI(TAG, "%s mounted (FatFs)\r\n", path);
+        BK_LOGI(TAG, "%s mounted (FatFs) cluster=%u bytes\r\n", path,
+                (unsigned)volumes[drive].csize * SECTOR_SIZE);
         return FR_OK;
     }
 

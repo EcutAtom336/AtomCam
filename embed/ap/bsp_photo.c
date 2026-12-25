@@ -1,6 +1,7 @@
 #include "bsp_photo.h"
 #include "app_config.h"
 #include "photo_job.h"
+#include "photo_id.h"
 #include "storage.h"
 
 #include <components/log.h>
@@ -11,18 +12,16 @@
 #define TAG "AtomCam photo"
 /* A sector-aligned pixel offset permits direct multi-sector FatFs writes. */
 #define BMP_PIXEL_OFFSET 512u
-#define PHOTO_CHUNK_BYTES 4096u
+#define PHOTO_CHUNK_BYTES (16u * 1024u)
 #define PHOTO_PROGRESS_MS 2000u
 #define PHOTO_TF_BUDGET_MS 20000u
-/* The board's bit-banged SPI and single-sector programming are slower than SDIO. */
+/* Allow for SPI1 clock fallback and card programming latency. */
 #define PHOTO_NAND_BUDGET_MS 60000u
-#define PHOTO_IDS 100000u
-#define PATH_BYTES 24u
+#define PATH_BYTES 32u /* 1:/photo/IMG4294967294.BMP plus NUL */
 
 static bsp_photo_cb_t photo_callback;
 static void *photo_user;
 static bool initialized;
-static unsigned next_id[FF_VOLUMES];
 
 static void put_le16(uint8_t *dst, uint16_t value)
 {
@@ -81,7 +80,11 @@ static FRESULT write_bmp(FIL *file, const bsp_camera_frame_t *frame, UINT row, U
         for (uint32_t offset = 0; ret == FR_OK && offset < image_size;) {
             if (save_timed_out(clock)) return FR_TIMEOUT;
             uint32_t left = image_size - offset;
-            UINT chunk = left < PHOTO_CHUNK_BYTES ? left : PHOTO_CHUNK_BYTES;
+            /* Finish the first 16 KiB window after the BMP header. FatFs
+             * splits at power-of-two cluster boundaries; keep later calls
+             * aligned so they don't leave a single sector at each boundary. */
+            UINT chunk = offset ? PHOTO_CHUNK_BYTES : PHOTO_CHUNK_BYTES - BMP_PIXEL_OFFSET;
+            if (chunk > left) chunk = left;
             ret = write_all(file, frame->data + offset, chunk);
             offset += chunk;
             if (ret == FR_OK) report_write_progress(offset, image_size, clock, &last);
@@ -113,10 +116,15 @@ static FRESULT create_staging_file(unsigned drive, FIL *file, char *path, char *
     }
     if (ret != FR_OK) return ret;
 
-    for (unsigned i = 0; i < PHOTO_IDS; ++i) {
+    const FATFS *fs;
+    if (atomcam_storage_volume(drive, &fs) != ATOMCAM_VOLUME_MOUNTED ||
+        atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) != ATOMCAM_VOLUME_MOUNTED)
+        return FR_NOT_READY;
+    for (;;) {
         if (save_timed_out(clock)) return FR_TIMEOUT;
-        unsigned id = next_id[drive];
-        next_id[drive] = (id + 1u) % PHOTO_IDS;
+        unsigned id;
+        ret = photo_reserve_id(drive, fs->id, dir, &id);
+        if (ret != FR_OK) return ret;
         (void)snprintf(path, PATH_BYTES, "%u:/photo/IMG%05u.BMP", drive, id);
         ret = f_stat(path, NULL);
         if (ret == FR_OK) continue;
@@ -127,7 +135,6 @@ static FRESULT create_staging_file(unsigned drive, FIL *file, char *path, char *
         /* A previous removal/power loss may have left a temporary file.
          * Do not overwrite it, nor any existing final photo. */
     }
-    return FR_EXIST;
 }
 
 int bsp_photo_init(void)
@@ -150,6 +157,35 @@ void bsp_photo_set_callback(bsp_photo_cb_t cb, void *user_data)
     photo_user = user_data;
 }
 
+/* Resolve again at capture: a card may have changed since camera entry. */
+static unsigned photo_drive(int preference)
+{
+    if (preference != MEDIA_STORAGE_INTERNAL &&
+        atomcam_storage_volume(ATOMCAM_STORAGE_EXTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED)
+        return ATOMCAM_STORAGE_EXTERNAL_DRIVE;
+    return ATOMCAM_STORAGE_INTERNAL_DRIVE;
+}
+
+void atomcam_photo_prepare_on(int preference)
+{
+    if (!initialized || !atomcam_storage_try_acquire()) return;
+    uint32_t started = rtos_get_time();
+    unsigned drive = photo_drive(preference);
+    const FATFS *fs;
+    FRESULT ret = FR_NOT_READY;
+    if (atomcam_storage_volume(drive, &fs) == ATOMCAM_VOLUME_MOUNTED &&
+        atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED) {
+        char dir[PATH_BYTES];
+        (void)snprintf(dir, sizeof(dir), "%u:/photo", drive);
+        atomcam_storage_limit_io(started, drive == ATOMCAM_STORAGE_INTERNAL_DRIVE
+                                          ? PHOTO_NAND_BUDGET_MS : PHOTO_TF_BUDGET_MS);
+        ret = photo_prepare_ids(drive, fs->id, dir);
+    }
+    atomcam_storage_release();
+    BK_LOGI(TAG, "Photo ID prepare %u: FatFs=%d (%u ms)\r\n", drive, (int)ret,
+            (unsigned)(rtos_get_time() - started));
+}
+
 int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
 {
     if (!initialized || !frame || !frame->data || frame->width <= 0 || frame->height <= 0) return -1;
@@ -164,14 +200,11 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
         BK_LOGW(TAG, "Photo save skipped: storage busy\r\n");
         return -1;
     }
-    unsigned drive = ATOMCAM_STORAGE_INTERNAL_DRIVE;
-    if (preference != MEDIA_STORAGE_INTERNAL &&
-        atomcam_storage_volume(ATOMCAM_STORAGE_EXTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED) {
-        drive = ATOMCAM_STORAGE_EXTERNAL_DRIVE;
-    }
+    unsigned drive = photo_drive(preference);
     const save_clock_t clock = {started, drive == ATOMCAM_STORAGE_INTERNAL_DRIVE
                                           ? PHOTO_NAND_BUDGET_MS : PHOTO_TF_BUDGET_MS};
     atomcam_storage_limit_io(clock.started, clock.budget);
+    atomcam_nand_stats_reset();
     /* Pick once: absent/unmounted TF can fall back to internal, but a
      * save error on the selected volume is not a request to write elsewhere. */
     char path[PATH_BYTES], tmp[PATH_BYTES];
@@ -229,18 +262,32 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
             }
         }
     }
+    const atomcam_nand_stats_t stats = atomcam_nand_stats();
     atomcam_storage_release();
 
     unsigned elapsed = (unsigned)(rtos_get_time() - started);
     BK_LOGI(TAG, "Photo I/O %u: create=%lu write=%lu sync+close=%lu publish=%lu ms\r\n",
             drive, (unsigned long)create_ms, (unsigned long)write_ms,
             (unsigned long)sync_close_ms, (unsigned long)publish_ms);
+    unsigned blocks = stats.single_blocks + stats.multi_blocks;
+    if (stats.cmd24 || stats.cmd25) {
+        unsigned avg = stats.cmd25 ? (unsigned)(100u * stats.multi_blocks / stats.cmd25) : 0;
+        BK_LOGI(TAG, "NAND incl. ID: CMD24=%u CMD25=%u ACMD23=%u multi=%u/%u (%u%%) avg=%u.%02u\r\n",
+                (unsigned)stats.cmd24, (unsigned)stats.cmd25, (unsigned)stats.acmd23,
+                (unsigned)stats.multi_blocks, blocks,
+                blocks ? (unsigned)(100u * stats.multi_blocks / blocks) : 0, avg / 100, avg % 100);
+        BK_LOGI(TAG, "NAND busy us: data=%u stop=%u max=%u bins[<100/500/1k/5k/20k/rest]=%u/%u/%u/%u/%u/%u\r\n",
+                (unsigned)stats.data_busy_us, (unsigned)stats.stop_busy_us, (unsigned)stats.max_busy_us,
+                stats.waits[0], stats.waits[1], stats.waits[2], stats.waits[3], stats.waits[4], stats.waits[5]);
+    }
     if (ret != FR_OK) {
         BK_LOGW(TAG, "Photo save %u: %s at %s (FatFs=%d, %u ms)\r\n",
                 drive, elapsed >= clock.budget ? "timeout" : "failed", stage, (int)ret, elapsed);
         return -1;
     }
-    BK_LOGI(TAG, "Photo saved: %s (%u ms)\r\n", path, elapsed);
+    uint32_t bytes = BMP_PIXEL_OFFSET + stride * frame->height;
+    unsigned kib_s = elapsed ? (unsigned)((uint64_t)bytes * 1000 / elapsed / 1024) : 0;
+    BK_LOGI(TAG, "Photo saved: %s (%u ms, %u KiB/s)\r\n", path, elapsed, kib_s);
     if (photo_callback) {
         const bsp_photo_event_t event = {.filename = path, .success = true};
         photo_callback(&event, photo_user);
