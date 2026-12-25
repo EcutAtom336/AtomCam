@@ -9,14 +9,23 @@
 #include <driver/gpio.h>
 #include <driver/sd_card.h>
 #include <driver/sdio_host.h>
+#include <driver/spi.h>
 #include <os/os.h>
 #include "gpio_driver.h"
+#include "sdio_ll.h"
+#include "spi_ll.h"
+#include "sys_hal.h"
+#include "sys_driver.h"
 
 #define TAG "AtomCam storage"
-#define NAND_CLK  GPIO_2  /* U5 CLK through R26 */
-#define NAND_CS   GPIO_3  /* U5 DAT3 */
-#define NAND_MOSI GPIO_4  /* U5 CMD */
-#define NAND_MISO GPIO_5  /* U5 DAT0 */
+#define NAND_SPI  SPI_ID_1 /* GPIO2 SCK, GPIO4 MOSI, GPIO5 MISO */
+#define NAND_CS   GPIO_3  /* U5 DAT3; GPIO CS spans command, response and data */
+#define NAND_SPI_INIT_HZ 250000u
+#define NAND_SPI_XTAL_HZ 26000000u
+#define NAND_SPI_APLL_HZ 98000000u /* SDK SPI APLL setting; nominal */
+#define NAND_SPI_BURST 32u        /* fits in the 64-byte TX and RX FIFOs */
+#define NAND_SPI_TIMEOUT_MS 5u
+#define STORAGE_PROBE_READS 3u
 #define TF_DET    GPIO_8  /* U6 mechanical detect, active low */
 
 #define SD_R1_IDLE       0x01u
@@ -28,7 +37,15 @@
 #define SD_REG_BYTES     16
 #define SECTOR_SIZE      512u
 #define SD_DATA_START    0xFEu
+#define SD_MULTI_WRITE_START 0xFCu
+#define SD_MULTI_WRITE_STOP  0xFDu
+#define NAND_WRITE_BATCH     8u
 #define SD_WRITE_TIMEOUT_MS 500u
+/* 40 MHz passed the read probe but produced repeated non-accepted write
+ * status in the SDK on this board. Keep that path for bench testing only. */
+#ifndef ATOMCAM_TF_MAX_MHZ
+#define ATOMCAM_TF_MAX_MHZ 20u
+#endif
 #define TF_POLL_MS          20u
 #define TF_DEBOUNCE_MS      50u
 #define TF_FORMAT_BUDGET_MS 180000u
@@ -36,9 +53,16 @@
 enum { DISK_NAND = ATOMCAM_STORAGE_INTERNAL_DRIVE, DISK_TF = ATOMCAM_STORAGE_EXTERNAL_DRIVE };
 static FATFS volumes[FF_VOLUMES];
 static uint32_t sector_counts[FF_VOLUMES];
+static uint32_t data_clock_hz[FF_VOLUMES]; /* selected, behind storage_mutex */
 static bool nand_block_addressed;
 static bool nand_write_protected;
-static unsigned nand_spi_half_us = 2;
+static bool nand_multi_write_unsupported;
+static bool nand_write_stream_unknown;
+static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
+static bool nand_spi_initialized;
+static bool nand_spi_fault;
+static uint8_t probe_reference[SECTOR_SIZE] __attribute__((aligned(4)));
+static uint8_t probe_readback[SECTOR_SIZE] __attribute__((aligned(4)));
 static bool tf_detect_ready;
 static bool tf_removed;
 static uint32_t tf_removed_at;
@@ -61,32 +85,106 @@ static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
 {
     bk_err_t ret = gpio_dev_unmap(pin);
     if (ret == BK_OK) {
-        /* Board provides the TF_DET pull-up; SD NAND DAT0 needs a defined
-         * level while the device is deselected or not responding. */
-        ret = pin == NAND_MISO ? bk_gpio_pull_up(pin) : bk_gpio_disable_pull(pin);
+        /* Board provides the TF_DET pull-up. */
+        ret = bk_gpio_disable_pull(pin);
     }
     if (ret == BK_OK) ret = output ? bk_gpio_enable_output(pin) : bk_gpio_enable_input(pin);
     if (ret == BK_OK && output) ret = bk_gpio_set_output_value(pin, idle_high);
     return ret;
 }
 
-/* Mode 0 with software CS and explicit 0xFF dummy bytes; the SDK's basic
- * SPI transmit API separates TX and RX into two phases. */
+/* The SDK's basic transfer separates TX and RX; SD needs simultaneous
+ * TX/RX with 0xFF on MOSI while reading. Use bounded polling bursts on SPI1. */
+static bool nand_spi_transfer(const uint8_t *tx, uint8_t *rx, unsigned count)
+{
+    while (count && !nand_spi_fault) {
+        unsigned chunk = count > NAND_SPI_BURST ? NAND_SPI_BURST : count;
+        spi_ll_clear_tx_fifo(nand_hw);
+        spi_ll_clear_rx_fifo(nand_hw);
+        spi_ll_clear_tx_finish_int_status(nand_hw);
+        spi_ll_clear_rx_finish_int_status(nand_hw);
+        spi_ll_set_tx_trans_len(nand_hw, chunk);
+        spi_ll_set_rx_trans_len(nand_hw, chunk);
+        for (unsigned i = 0; i < chunk; ++i) spi_ll_write_byte(nand_hw, tx ? *tx++ : 0xFF);
+        spi_ll_enable_tx_rx(nand_hw);
+        uint32_t start = rtos_get_time();
+        for (unsigned i = 0; i < chunk; ++i) {
+            while (!spi_ll_is_rx_fifo_rd_ready(nand_hw)) {
+                if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS) goto timeout;
+            }
+            uint8_t byte = (uint8_t)spi_ll_read_byte(nand_hw);
+            if (rx) *rx++ = byte;
+        }
+        while (!spi_ll_is_tx_finish_int_triggered(nand_hw, spi_ll_get_interrupt_status(nand_hw))) {
+            if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS) goto timeout;
+        }
+        spi_ll_disable_tx(nand_hw);
+        spi_ll_disable_rx(nand_hw);
+        count -= chunk;
+    }
+    return !nand_spi_fault;
+
+timeout:
+    spi_ll_disable_tx(nand_hw);
+    spi_ll_disable_rx(nand_hw);
+    nand_spi_fault = true;
+    return false;
+}
+
 static uint8_t nand_spi_byte(uint8_t tx)
 {
-    uint8_t rx = 0;
-    const unsigned half_us = nand_spi_half_us;
-    for (unsigned bit = 0; bit < 8; ++bit) {
-        if (tx & 0x80u) bk_gpio_set_output_high(NAND_MOSI);
-        else bk_gpio_set_output_low(NAND_MOSI);
-        bk_delay_us(half_us);
-        bk_gpio_set_output_high(NAND_CLK);
-        bk_delay_us(half_us);
-        rx = (uint8_t)((rx << 1) | bk_gpio_get_input(NAND_MISO));
-        bk_gpio_set_output_low(NAND_CLK);
-        tx <<= 1;
+    uint8_t rx = 0xFF;
+    return nand_spi_transfer(&tx, &rx, 1) ? rx : 0xFF;
+}
+
+static bk_err_t nand_spi_init(void)
+{
+    if (nand_spi_initialized) return BK_OK;
+    const spi_config_t config = {
+        .role = SPI_ROLE_MASTER, .bit_width = SPI_BIT_WIDTH_8BITS,
+        .polarity = SPI_POLARITY_LOW, .phase = SPI_PHASE_1ST_EDGE,
+        .wire_mode = SPI_4WIRE_MODE, .bit_order = SPI_MSB_FIRST,
+        .baud_rate = NAND_SPI_INIT_HZ,
+    };
+    bk_err_t ret = setup_gpio(NAND_CS, true, true);
+    if (ret == BK_OK) ret = bk_spi_driver_init();
+    if (ret == BK_OK) ret = bk_spi_init(NAND_SPI, &config);
+    if (ret != BK_OK) return ret;
+
+    /* Latch TX completion for polling without allowing the SDK ISR to
+     * consume FIFO data or clear the flag. Only mask the SPI1 ICU line. */
+    sys_drv_int_disable(SPI1_INTERRUPT_CTRL_BIT);
+    spi_ll_disable_slave_release_int(nand_hw);
+    spi_ll_enable_tx_finish_int(nand_hw);
+    spi_ll_disable_rx_finish_int(nand_hw);
+    spi_ll_disable_tx_fifo_int(nand_hw);
+    spi_ll_disable_rx_fifo_int(nand_hw);
+    spi_ll_disable_tx_underflow_int(nand_hw);
+    spi_ll_disable_rx_overflow_int(nand_hw);
+    ret = setup_gpio(NAND_CS, true, true); /* bk_spi_init mapped hardware CS */
+    if (ret == BK_OK) ret = bk_gpio_pull_up(GPIO_5);
+    if (ret != BK_OK) {
+        (void)bk_spi_deinit(NAND_SPI);
+        return ret;
     }
-    return rx;
+    nand_spi_initialized = true;
+    return BK_OK;
+}
+
+/* Select the fastest representable SCK no higher than the target. Round
+ * the divider UP (the SDK setter rounds down and can overshoot the limit). */
+static unsigned nand_spi_set_ceiling(unsigned target_hz, bool use_apll)
+{
+    unsigned xtal_div = (NAND_SPI_XTAL_HZ / 2u + target_hz - 1u) / target_hz;
+    unsigned apll_div = (NAND_SPI_APLL_HZ / 2u + target_hz - 1u) / target_hz;
+    unsigned xtal_hz = NAND_SPI_XTAL_HZ / (2u * xtal_div);
+    unsigned apll_hz = NAND_SPI_APLL_HZ / (2u * apll_div);
+    bool apll = use_apll && apll_hz > xtal_hz && apll_div <= SPI_F_CLK_DIV_M;
+    /* No clocks are emitted while selecting the source or divider. */
+    spi_ll_set_clk_div(nand_hw, apll ? apll_div : xtal_div);
+    sys_hal_spi_select_clock(NAND_SPI, apll ? SPI_CLK_APLL : SPI_CLK_XTAL);
+    nand_spi_fault = false;
+    return apll ? apll_hz : xtal_hz;
 }
 
 /* CRC7 followed by the required end bit. CMD0 and CMD8 check CRC in SPI mode. */
@@ -103,12 +201,14 @@ static uint8_t sd_cmd_crc(const uint8_t *bytes, unsigned count)
 }
 
 /* A write may leave the card driving DAT0 low while programming. */
-static bool nand_spi_wait_ready(void)
+static bool nand_spi_wait_ready(bool cleanup)
 {
     uint32_t start = rtos_get_time();
     do {
-        if (nand_spi_byte(0xFF) == 0xFF) return true;
-    } while (!io_expired() && rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
+        uint8_t byte = nand_spi_byte(0xFF);
+        if (nand_spi_fault) return false;
+        if (byte == 0xFF) return true;
+    } while ((cleanup || !io_expired()) && rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
     return false;
 }
 
@@ -117,11 +217,9 @@ static uint8_t nand_spi_cmd(uint8_t cmd, uint32_t arg)
 {
     uint8_t frame[] = {0x40u | cmd, arg >> 24, arg >> 16, arg >> 8, arg, 0};
     frame[5] = sd_cmd_crc(frame, 5);
+    nand_spi_fault = false;
     bk_gpio_set_output_low(NAND_CS);
-    if (!nand_spi_wait_ready()) return 0xFF;
-    for (unsigned i = 0; i < sizeof(frame); ++i) {
-        (void)nand_spi_byte(frame[i]);
-    }
+    if (!nand_spi_wait_ready(false) || !nand_spi_transfer(frame, NULL, sizeof(frame))) return 0xFF;
     for (unsigned i = 0; i < 8; ++i) {
         uint8_t r1 = nand_spi_byte(0xFF);
         if (!(r1 & 0x80u)) return r1;
@@ -160,7 +258,7 @@ static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned le
         uint32_t start = rtos_get_time();
         do {
             token = nand_spi_byte(0xFF);
-        } while (token == 0xFF && rtos_get_time() - start < 100u);
+        } while (token == 0xFF && !nand_spi_fault && rtos_get_time() - start < 100u);
     }
     if (token != SD_DATA_START) {
         nand_spi_end();
@@ -169,14 +267,14 @@ static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned le
         return false;
     }
 
-    uint16_t crc = 0;
-    for (unsigned i = 0; i < len; ++i) {
-        data[i] = nand_spi_byte(0xFF);
-        crc = sd_data_crc(crc, data[i]);
-    }
-    uint16_t wire_crc = (uint16_t)nand_spi_byte(0xFF) << 8;
-    wire_crc |= nand_spi_byte(0xFF);
+    uint8_t trailer[2];
+    bool transferred = nand_spi_transfer(NULL, data, len) &&
+                       nand_spi_transfer(NULL, trailer, sizeof(trailer));
     nand_spi_end();
+    if (!transferred || nand_spi_fault) return false;
+    uint16_t crc = 0;
+    for (unsigned i = 0; i < len; ++i) crc = sd_data_crc(crc, data[i]);
+    uint16_t wire_crc = (uint16_t)((trailer[0] << 8) | trailer[1]);
     if (crc != wire_crc) {
         BK_LOGW(TAG, "onboard SD NAND CMD%u data CRC mismatch\r\n", (unsigned)cmd);
         return false;
@@ -205,19 +303,17 @@ static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
 
 static uint32_t init_onboard_nand(void)
 {
-    nand_spi_half_us = 2; /* Keep identification under the 400 kHz limit. */
-    /* Deselect before driving CLK; GPIO2–5 are independent of the TF SDIO bus. */
-    bk_err_t ret = setup_gpio(NAND_CS, true, true);
-    if (ret == BK_OK) ret = setup_gpio(NAND_CLK, true, false);
-    if (ret == BK_OK) ret = setup_gpio(NAND_MOSI, true, true);
-    if (ret == BK_OK) ret = setup_gpio(NAND_MISO, false, false);
+    data_clock_hz[DISK_NAND] = 0;
+    bk_err_t ret = nand_spi_init();
     if (ret != BK_OK) {
-        BK_LOGW(TAG, "onboard SD NAND GPIO setup failed: %d\r\n", (int)ret);
+        BK_LOGW(TAG, "onboard SD NAND SPI1 setup failed: %d\r\n", (int)ret);
         return 0;
     }
-
+    (void)nand_spi_set_ceiling(NAND_SPI_INIT_HZ, false);
+    bk_gpio_set_output_high(NAND_CS);
     rtos_delay_milliseconds(40);
-    for (unsigned i = 0; i < 10; ++i) (void)nand_spi_byte(0xFF); /* >=74 clocks, CS/MOSI high */
+    /* >=74 clocks with CS/MOSI high, under the 400 kHz identification limit. */
+    if (!nand_spi_transfer(NULL, NULL, 10)) return 0;
 
     uint8_t r1;
     unsigned cmd = 0;
@@ -280,15 +376,37 @@ static uint32_t init_onboard_nand(void)
         return 0;
     }
     nand_write_protected = (csd[14] & 0x30u) != 0; /* CSD bits 13:12 */
-    /* Use a conservative faster data clock only after a CRC-checked read. */
-    uint8_t fast_csd[SD_REG_BYTES];
-    nand_spi_half_us = 1;
-    if (!nand_read_data(9, 0, fast_csd, sizeof(fast_csd)) || memcmp(csd, fast_csd, sizeof(csd))) {
-        nand_spi_half_us = 2;
+    if (!nand_read_data(17, 0, probe_reference, SECTOR_SIZE)) return 0;
+
+    /* The SDK initializes the ~98 MHz APLL when requested above 26 MHz.
+     * Do not transfer at that request's rounded rate. With the stock clock
+     * sources the fastest legal divider is ~24.5 MHz (also below the card's
+     * default-speed limit). Do not retune the shared APLL. */
+    bool apll = bk_spi_set_baud_rate(NAND_SPI, 40000000u) == BK_OK;
+    unsigned selected = 0, last = 0;
+    for (unsigned target = 40000000u; target >= 5000000u; target -= 5000000u) {
+        unsigned hz = nand_spi_set_ceiling(target, apll);
+        if (hz == last) continue; /* Adjacent targets can map to the same divider. */
+        last = hz;
+        unsigned i;
+        for (i = 0; i < STORAGE_PROBE_READS; ++i) {
+            if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
+                memcmp(probe_reference, probe_readback, SECTOR_SIZE)) break;
+        }
+        if (i == STORAGE_PROBE_READS) {
+            selected = hz;
+            break;
+        }
+        BK_LOGW(TAG, "SD NAND SPI1 %u Hz read test failed; lowering clock\r\n", hz);
     }
-    BK_LOGI(TAG, "onboard SD NAND detected (SPI, MID=0x%02x, OCR=0x%08lx, %lu sectors, %lu MiB)\r\n",
-            (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, (unsigned long)(sectors / 2048u));
-    BK_LOGI(TAG, "SD NAND SPI data half-period delay=%u us\r\n", nand_spi_half_us);
+    if (!selected) {
+        selected = nand_spi_set_ceiling(NAND_SPI_INIT_HZ, false);
+        if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
+            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return 0;
+    }
+    data_clock_hz[DISK_NAND] = selected;
+    BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
+            (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, selected);
     return sectors;
 
 command_failed:
@@ -301,38 +419,30 @@ static uint32_t nand_address(LBA_t sector)
     return nand_block_addressed ? sector : sector * SECTOR_SIZE;
 }
 
-static bool nand_write_sector(LBA_t sector, const uint8_t *data)
+/* Keep CS low through data response and card busy. */
+static bool nand_write_block(uint8_t token, const uint8_t *data, uint8_t *response)
 {
-    uint8_t r1 = nand_spi_cmd(24, nand_address(sector));
-    uint8_t response = 0xFF;
-    bool ok = false;
-    if (r1 == 0) {
-        (void)nand_spi_byte(0xFF);
-        (void)nand_spi_byte(SD_DATA_START);
-        uint16_t crc = 0;
-        for (unsigned i = 0; i < SECTOR_SIZE; ++i) {
-            (void)nand_spi_byte(data[i]);
-            crc = sd_data_crc(crc, data[i]);
-        }
-        (void)nand_spi_byte(crc >> 8);
-        (void)nand_spi_byte(crc);
-        for (unsigned i = 0; i < 8 && response == 0xFF; ++i) {
-            response = nand_spi_byte(0xFF);
-        }
-        ok = nand_spi_wait_ready() && (response & 0x1Fu) == 0x05u;
+    uint16_t crc = 0;
+    for (unsigned i = 0; i < SECTOR_SIZE; ++i) crc = sd_data_crc(crc, data[i]);
+    const uint8_t prefix[] = {0xFF, token};
+    const uint8_t trailer[] = {crc >> 8, crc};
+    *response = 0xFF;
+    if (!nand_spi_transfer(prefix, NULL, sizeof(prefix)) ||
+        !nand_spi_transfer(data, NULL, SECTOR_SIZE) ||
+        !nand_spi_transfer(trailer, NULL, sizeof(trailer))) return false;
+    for (unsigned i = 0; i < 8 && *response == 0xFF && !nand_spi_fault; ++i) {
+        *response = nand_spi_byte(0xFF);
     }
-    nand_spi_end();
-    if (!ok) {
-        BK_LOGW(TAG, "onboard SD NAND CMD24 failed (LBA=%lu, R1=0x%02x, response=0x%02x)\r\n",
-                (unsigned long)sector, (unsigned)r1, (unsigned)response);
-        return false;
-    }
+    return nand_spi_wait_ready(false) && (*response & 0x1Fu) == 0x05u;
+}
 
+static bool nand_check_program_status(void)
+{
     /* The data response doesn't report errors detected during programming. */
-    r1 = nand_spi_cmd(13, 0);
+    uint8_t r1 = nand_spi_cmd(13, 0);
     uint8_t status = nand_spi_byte(0xFF);
     nand_spi_end();
-    if (r1 != 0 || status != 0) {
+    if (r1 != 0 || status != 0 || nand_spi_fault) {
         BK_LOGW(TAG, "onboard SD NAND CMD13 write status: 0x%02x%02x\r\n",
                 (unsigned)r1, (unsigned)status);
         return false;
@@ -340,13 +450,153 @@ static bool nand_write_sector(LBA_t sector, const uint8_t *data)
     return true;
 }
 
+static bool nand_write_sector(LBA_t sector, const uint8_t *data)
+{
+    uint8_t r1 = nand_spi_cmd(24, nand_address(sector));
+    uint8_t response = 0xFF;
+    bool ok = r1 == 0 && nand_write_block(SD_DATA_START, data, &response);
+    nand_spi_end();
+    if (!ok || nand_spi_fault) {
+        BK_LOGW(TAG, "onboard SD NAND CMD24 failed (LBA=%lu, R1=0x%02x, response=0x%02x)\r\n",
+                (unsigned long)sector, (unsigned)r1, (unsigned)response);
+        return false;
+    }
+    return nand_check_program_status();
+}
+
+static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
+{
+    uint8_t r1 = nand_spi_cmd(25, nand_address(sector));
+    if (r1 != 0) {
+        nand_spi_end();
+        if (r1 == SD_R1_ILLEGAL && !nand_spi_fault) {
+            /* No data sent: safe to switch to single-sector writes. */
+            nand_multi_write_unsupported = true;
+            BK_LOGW(TAG, "SD NAND does not support CMD25; using CMD24\r\n");
+            return RES_PARERR;
+        }
+        if (r1 == 0xFF || nand_spi_fault) nand_write_stream_unknown = true;
+        BK_LOGW(TAG, "SD NAND CMD25 rejected (LBA=%lu, R1=0x%02x)\r\n",
+                (unsigned long)sector, (unsigned)r1);
+        return RES_ERROR;
+    }
+
+    uint8_t response = 0xFF;
+    UINT done = 0;
+    while (done < count && !io_expired() &&
+           nand_write_block(SD_MULTI_WRITE_START, data + done * SECTOR_SIZE, &response)) {
+        ++done;
+    }
+    /* Try to close even after a deadline or data rejection. Cleanup still
+     * has the card busy timeout, independent of the photo deadline. */
+    bool stopped = !nand_spi_fault && nand_spi_wait_ready(true);
+    if (stopped) {
+        (void)nand_spi_byte(SD_MULTI_WRITE_STOP);
+        (void)nand_spi_byte(0xFF);
+        stopped = nand_spi_wait_ready(true);
+    }
+    nand_spi_end();
+    if (!stopped || nand_spi_fault) {
+        nand_write_stream_unknown = true;
+        BK_LOGW(TAG, "SD NAND CMD25 stop failed; reboot required before further I/O\r\n");
+        return RES_ERROR;
+    }
+    if (done != count) {
+        BK_LOGW(TAG, "SD NAND CMD25 incomplete (LBA=%lu, blocks=%u/%u, response=0x%02x)\r\n",
+                (unsigned long)sector, done, count, (unsigned)response);
+        return RES_ERROR; /* never replay a partially completed write */
+    }
+    return nand_check_program_status() ? RES_OK : RES_ERROR;
+}
+
 static bool tf_present(void)
 {
     return !bk_gpio_get_input(TF_DET);
 }
 
+/* The SDK uses these v2 controller hooks for clearing prefetched data
+ * before a new receive. CMD6 runs only during probe, before FatFs mounts. */
+extern void bk_sdio_host_reset_sd_state(void);
+extern void bk_sdio_host_discard_previous_receive_data_sema(void);
+
+static bool tf_switch_status(uint32_t argument, uint8_t status[64])
+{
+    const sdio_host_cmd_cfg_t cmd = {
+        .cmd_index = 6, .argument = argument, .response = SDIO_HOST_CMD_RSP_SHORT,
+        .wait_rsp_timeout = 600000u, .crc_check = true,
+    };
+    const sdio_host_data_config_t data = {
+        .data_timeout = 6000000u, .data_len = 64, .data_block_size = 64,
+        .data_dir = SDIO_HOST_DATA_DIR_RD,
+    };
+    sdio_hw_t *const hw = (sdio_hw_t *)SDIO_LL_REG_BASE(0);
+    bk_sdio_host_reset_sd_state();
+    bk_sdio_host_discard_previous_receive_data_sema();
+    if (bk_sdio_host_config_data(&data) != BK_OK) return false;
+    /* The SDK helper arms a multi-block read. CMD6 sends one 64-byte block. */
+    hw->sd_data_ctrl.sd_data_mul_blk = 0;
+    bool ok = bk_sdio_host_send_command(&cmd) == BK_OK &&
+              bk_sdio_host_wait_cmd_response(6) == BK_OK &&
+              !(bk_sdio_host_get_cmd_rsp_argument(SDIO_HOST_RSP0) & 0xFDFFE008u) &&
+              bk_sdio_host_wait_receive_data() == BK_OK;
+    for (unsigned i = 0; ok && i < 64; i += 4) {
+        uint32_t word;
+        ok = bk_sdio_host_read_fifo(&word) == BK_OK;
+        if (ok) {
+            for (unsigned j = 0; j < 4; ++j) status[i + j] = (uint8_t)(word >> (8u * j));
+        }
+    }
+    bk_sdio_host_reset_sd_state();
+    bk_sdio_host_discard_previous_receive_data_sema();
+    return ok;
+}
+
+static bool tf_try_high_speed(void)
+{
+    uint8_t status[64];
+    /* Function group 1 = High Speed (1); leave all other groups unchanged. */
+    if (!tf_present() || !tf_switch_status(0x00FFFFF1u, status) ||
+        !(status[13] & 2u) || (status[17] == 1u && (status[29] & 2u))) return false;
+    if (!tf_present() || !tf_switch_status(0x80FFFFF1u, status) ||
+        (status[16] & 0x0Fu) != 1u) return false;
+    /* Supply at least eight clocks at the old rate after the switch status. */
+    rtos_delay_milliseconds(1);
+    return tf_present();
+}
+
+static bool tf_read_probe_sector(uint8_t data[SECTOR_SIZE])
+{
+    if (!tf_present()) return false;
+    bk_err_t ret = bk_sd_card_read_blocks(data, 0, 1);
+    /* Stop the SDK's CMD18 stream before any mode or clock change. */
+    return tf_present() && bk_sd_card_rw_sync() == BK_OK && ret == BK_OK &&
+           bk_sd_card_get_card_state() == SD_CARD_TRANSFER;
+}
+
+static bool tf_probe_clock(sdio_host_clock_freq_t clock)
+{
+    if (bk_sd_card_set_clock(clock) != BK_OK) return false;
+    for (unsigned i = 0; i < STORAGE_PROBE_READS; ++i) {
+        if (!tf_read_probe_sector(probe_readback) ||
+            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return false;
+    }
+    return true;
+}
+
+static bool tf_reinit(uint32_t sectors)
+{
+    if (bk_sd_card_deinit() != BK_OK || !tf_present()) return false;
+    if (bk_sd_card_init() != BK_OK) return false;
+    if (!tf_present() || bk_sd_card_get_card_size() != sectors) {
+        (void)bk_sd_card_deinit();
+        return false;
+    }
+    return true;
+}
+
 static uint32_t init_tf_card(void)
 {
+    data_clock_hz[DISK_TF] = 0;
     bk_err_t ret = bk_sdio_host_driver_init();
     if (ret == BK_OK) ret = bk_sd_card_init();
     if (ret != BK_OK) {
@@ -355,14 +605,36 @@ static uint32_t init_tf_card(void)
     }
 
     uint32_t sectors = bk_sd_card_get_card_size();
-    if (sectors) {
-        BK_LOGI(TAG, "TF card detected (SDIO 4-bit, %lu sectors, %lu MiB)\r\n",
-                (unsigned long)sectors, (unsigned long)(sectors / 2048u));
-    } else {
-        BK_LOGW(TAG, "TF card responded but CSD capacity is invalid/unsupported\r\n");
-        (void)bk_sd_card_deinit();
+    if (!sectors || !tf_read_probe_sector(probe_reference)) goto fail;
+
+    unsigned mhz = 13;
+    if (ATOMCAM_TF_MAX_MHZ >= 40u) {
+        if (tf_try_high_speed() && tf_probe_clock(SDIO_HOST_CLK_40M)) {
+            mhz = 40;
+        } else {
+            BK_LOGW(TAG, "TF High Speed/40 MHz not verified; returning to default speed\r\n");
+            /* CMD0 clears any interrupted transfer and restores default speed. */
+            if (!tf_reinit(sectors)) return 0;
+        }
     }
+    if (mhz == 13 && ATOMCAM_TF_MAX_MHZ >= 20u) {
+        if (tf_probe_clock(SDIO_HOST_CLK_20M)) {
+            mhz = 20;
+        } else {
+            BK_LOGW(TAG, "TF 20 MHz read test failed; trying 13 MHz\r\n");
+            if (!tf_reinit(sectors)) return 0;
+        }
+    }
+    if (mhz == 13 && !tf_probe_clock(SDIO_HOST_CLK_13M)) goto fail;
+    data_clock_hz[DISK_TF] = mhz * 1000000u;
+    BK_LOGI(TAG, "TF card detected (SDIO 4-bit, %lu sectors, %lu MiB, %u MHz)\r\n",
+            (unsigned long)sectors, (unsigned long)(sectors / 2048u), mhz);
     return sectors;
+
+fail:
+    BK_LOGW(TAG, "TF card capacity or SDIO read test failed\r\n");
+    (void)bk_sd_card_deinit();
+    return 0;
 }
 
 DSTATUS disk_status(BYTE drive)
@@ -378,7 +650,7 @@ DSTATUS disk_status(BYTE drive)
             return STA_NOINIT | STA_NODISK;
         }
     }
-    if (!sector_counts[drive]) return STA_NOINIT;
+    if (!sector_counts[drive] || (drive == DISK_NAND && nand_write_stream_unknown)) return STA_NOINIT;
     return drive == DISK_NAND && nand_write_protected ? STA_PROTECT : 0;
 }
 
@@ -450,8 +722,20 @@ DRESULT disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count)
     if (ret != RES_OK) return ret;
     if (disk_status(drive) & STA_PROTECT) return RES_WRPRT;
     if (drive == DISK_TF) return tf_transfer(NULL, data, sector, count);
-    for (UINT i = 0; i < count; ++i, data += SECTOR_SIZE) {
-        if (io_expired() || !nand_write_sector(sector + i, data)) return RES_ERROR;
+    while (count) {
+        if (io_expired()) return RES_ERROR;
+        UINT chunk = 1;
+        if (count > 1 && !nand_multi_write_unsupported) {
+            chunk = count > NAND_WRITE_BATCH ? NAND_WRITE_BATCH : count;
+            ret = nand_write_batch(sector, data, chunk);
+            if (ret == RES_PARERR && nand_multi_write_unsupported) continue;
+            if (ret != RES_OK) return ret;
+        } else if (!nand_write_sector(sector, data)) {
+            return RES_ERROR;
+        }
+        sector += chunk;
+        data += chunk * SECTOR_SIZE;
+        count -= chunk;
     }
     return RES_OK;
 }
@@ -476,7 +760,7 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *data)
             return RES_ERROR;
         }
         bk_gpio_set_output_low(NAND_CS);
-        bool ready = nand_spi_wait_ready();
+        bool ready = nand_spi_wait_ready(false);
         nand_spi_end();
         return ready ? RES_OK : RES_ERROR;
     case GET_SECTOR_COUNT:
@@ -537,6 +821,7 @@ static void tf_format_publish(atomcam_tf_format_state_t state, bool new_offer)
 
 static void tf_stop(void)
 {
+    data_clock_hz[DISK_TF] = 0;
     if (!sector_counts[DISK_TF]) return;
     sector_counts[DISK_TF] = 0;
     bk_err_t err = bk_sd_card_deinit();
@@ -735,6 +1020,7 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
     }
     if (atomcam_storage_acquire()) {
         result.internal_mounted = mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL) == FR_OK;
+        result.internal_clock_hz = data_clock_hz[DISK_NAND];
         atomcam_storage_release();
     }
     ret = setup_gpio(TF_DET, false, false);
@@ -745,12 +1031,14 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
     if (!atomcam_storage_acquire()) return result;
     tf_detect_ready = true;
     tf_boot_status = tf_probe_at_boot();
+    uint32_t tf_clock_hz = data_clock_hz[DISK_TF];
     atomcam_storage_release();
 
     ret = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "atomcam_tf",
                              tf_monitor, 6144, NULL);
     if (ret == BK_OK) {
         result.tf = tf_boot_status;
+        result.tf_clock_hz = tf_clock_hz;
     } else {
         BK_LOGW(TAG, "TF detect task creation failed: %d\r\n", (int)ret);
         if (atomcam_storage_acquire()) {

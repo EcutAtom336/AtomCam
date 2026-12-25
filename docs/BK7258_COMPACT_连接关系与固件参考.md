@@ -57,7 +57,7 @@ FPC1 VDD28 接 VCC_2V8；GND、IM0 和 SDA 接地。网表中 IM1、IM2 同网�
 
 网表物料号为 `MKDV4GCL-ABA`，固件按同系列 `MKDV4GCL-ABB` [规格书](C7500178_NAND%2BFLASH_MKDV4GCL-ABB_规格书_WJ1853671.PDF) 的 SD 2.0 SPI 模式适配，上板请核对实装后缀。U5 是内置控制器的 SD NAND，不是裸 SPI NAND 或 NOR；ABB 标称 4 Gbit，规格书列出实际容量 481 MB，固件从 CSD 读取容量，不使用固定值。
 
-P2 → R26（0Ω）→ CLK，P3 → DAT3，P4 → CMD，P5 ← DAT0，分别对应 SCK、CS、MOSI、MISO。VDD 接 VCC_2V8，在 ABB 的 2.7–3.6 V 规格范围内；仍需测量上电和探测时的实际电压。AP 在 CS/MOSI 拉高时先提供 80 个时钟，再发 SD 初始化命令并读取 OCR/CID/CSD；随后通过 GPIO2–5 软件 SPI 读写 512 字节扇区，作为 FatFs `0:`。
+P2 → R26（0Ω）→ CLK，P3 → DAT3，P4 → CMD，P5 ← DAT0，分别对应 SCK、CS、MOSI、MISO。VDD 接 VCC_2V8，在 ABB 的 2.7–3.6 V 规格范围内；仍需测量上电和探测时的实际电压。AP 在 CS/MOSI 拉高时先提供 80 个时钟，再发 SD 初始化命令并读取 OCR/CID/CSD；随后通过硬件 SPI1（GPIO2/4/5，GPIO3 作软件片选）读写 512 字节扇区，作为 FatFs `0:`。启动时以只读扇区回读自测选频，具体档位见 [固件说明](../embed/README.md#板载-sd-nand-与外置-tf-的-fatfs)。
 
 ### TF 卡座 U6
 

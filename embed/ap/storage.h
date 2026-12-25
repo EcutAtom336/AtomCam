@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "atomcam_ffconf.h"
 #include "ff.h"
@@ -22,6 +23,10 @@ typedef enum {
 typedef struct {
     bool internal_mounted;
     atomcam_tf_boot_status_t tf;
+    /* Selected data clocks, derived from the configured dividers, not measured.
+     * Zero means no active clock passed the read probe. */
+    uint32_t internal_clock_hz;
+    uint32_t tf_clock_hz;
 } atomcam_storage_boot_result_t;
 
 /* Probe/mount both volumes, then start the TF hotplug monitor. No media writes. */

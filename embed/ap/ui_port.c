@@ -116,13 +116,35 @@ static void boot_result(lv_obj_t *label, const char *device, const char *result,
     lv_obj_set_style_text_color(label, lv_color_hex(ok ? 0x8ce99a : 0xffd580), 0);
 }
 
+static void boot_storage_result(lv_obj_t *label, const char *device, const char *result,
+                                bool ok, uint32_t clock_hz)
+{
+    if (!clock_hz) {
+        boot_result(label, device, result, ok);
+        return;
+    }
+    if (clock_hz < 1000000u) {
+        lv_label_set_text_fmt(label, "%s: %s (%lu kHz)", device, result,
+                              (unsigned long)((clock_hz + 500u) / 1000u));
+    } else {
+        unsigned long tenths = (clock_hz + 50000u) / 100000u;
+        if (tenths % 10u) {
+            lv_label_set_text_fmt(label, "%s: %s (%lu.%lu MHz)", device, result,
+                                  tenths / 10u, tenths % 10u);
+        } else {
+            lv_label_set_text_fmt(label, "%s: %s (%lu MHz)", device, result, tenths / 10u);
+        }
+    }
+    lv_obj_set_style_text_color(label, lv_color_hex(ok ? 0x8ce99a : 0xffd580), 0);
+}
+
 static const char *tf_result_text(atomcam_tf_boot_status_t status)
 {
     switch (status) {
     case ATOMCAM_TF_NOT_INSERTED:     return "Not inserted";
     case ATOMCAM_TF_MOUNTED:          return "Mounted";
     case ATOMCAM_TF_MOUNT_FAILED:     return "Mount failed";
-    case ATOMCAM_TF_NEEDS_FORMAT:     return "Needs format in Settings";
+    case ATOMCAM_TF_NEEDS_FORMAT:     return "Needs format";
     case ATOMCAM_TF_DETECT_UNSTABLE:  return "Detect unstable";
     default:                        return "Unavailable";
     }
@@ -185,9 +207,10 @@ static void ui_task(beken_thread_arg_t arg)
     lv_refr_now(display);
     present_frame();
     atomcam_storage_boot_result_t storage = atomcam_storage_boot();
-    boot_result(nand, "SD NAND", storage.internal_mounted ? "Mounted" : "Mount failed",
-                storage.internal_mounted);
-    boot_result(tf, "TF card", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED);
+    boot_storage_result(nand, "SD NAND", storage.internal_mounted ? "Mounted" : "Mount failed",
+                        storage.internal_mounted, storage.internal_clock_hz);
+    boot_storage_result(tf, "TF card", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED,
+                        storage.tf_clock_hz);
 
     bool app_ready = bsp_storage_init() == 0;
     bool confirmed = false;

@@ -176,19 +176,26 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
      * save error on the selected volume is not a request to write elsewhere. */
     char path[PATH_BYTES], tmp[PATH_BYTES];
     const char *stage = "mount";
+    uint32_t create_ms = 0, write_ms = 0, sync_close_ms = 0, publish_ms = 0;
     FRESULT ret = FR_NOT_READY;
     if (atomcam_storage_volume(drive, NULL) == ATOMCAM_VOLUME_MOUNTED) {
         FIL file;
         stage = "create";
+        uint32_t phase_started = rtos_get_time();
         ret = create_staging_file(drive, &file, path, tmp, clock);
+        create_ms = rtos_get_time() - phase_started;
         if (ret == FR_OK) {
             stage = "write";
+            phase_started = rtos_get_time();
             ret = write_bmp(&file, frame, (UINT)row, (UINT)stride, clock);
+            write_ms = rtos_get_time() - phase_started;
+            phase_started = rtos_get_time();
             if (ret == FR_OK) {
                 stage = "sync";
                 ret = save_timed_out(clock) ? FR_TIMEOUT : f_sync(&file);
             }
             const FRESULT closed = f_close(&file);
+            sync_close_ms = rtos_get_time() - phase_started;
             if (ret == FR_OK && closed != FR_OK) {
                 stage = "close";
                 ret = closed;
@@ -204,7 +211,9 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
                         /* Do not inject a deadline failure halfway through a
                          * directory rename. Let the sector driver finish it. */
                         atomcam_storage_limit_io(0, 0);
+                        phase_started = rtos_get_time();
                         ret = f_rename(tmp, path);
+                        publish_ms = rtos_get_time() - phase_started;
                     }
                 }
                 if (ret != FR_OK && !save_timed_out(clock) &&
@@ -223,6 +232,9 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
     atomcam_storage_release();
 
     unsigned elapsed = (unsigned)(rtos_get_time() - started);
+    BK_LOGI(TAG, "Photo I/O %u: create=%lu write=%lu sync+close=%lu publish=%lu ms\r\n",
+            drive, (unsigned long)create_ms, (unsigned long)write_ms,
+            (unsigned long)sync_close_ms, (unsigned long)publish_ms);
     if (ret != FR_OK) {
         BK_LOGW(TAG, "Photo save %u: %s at %s (FatFs=%d, %u ms)\r\n",
                 drive, elapsed >= clock.budget ? "timeout" : "failed", stage, (int)ret, elapsed);
