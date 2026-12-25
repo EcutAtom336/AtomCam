@@ -13,10 +13,15 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         COMPILE_FLAGS "-include \"${CMAKE_CURRENT_LIST_DIR}/atomcam_ffconf.h\"")
 endif()
 
-set(incs . "${app_dir}" "${fatfs_dir}")
+set(gc2145_dir "${CMAKE_CURRENT_LIST_DIR}/../components/gc2145")
+set(esp_camera_dir "${CMAKE_CURRENT_LIST_DIR}/../third_party/esp32-camera")
+if(NOT EXISTS "${esp_camera_dir}/sensors/private_include/gc2145_settings.h")
+    message(FATAL_ERROR "esp32-camera is missing; run git submodule update --init --recursive")
+endif()
+set(incs . "${app_dir}" "${fatfs_dir}" "${gc2145_dir}")
 set(srcs
     ap_main.c lcd_display.c ui_port.c keypad.c
-    gc2145_sensor.c gc2145_regs.c bsp_camera.c bsp_photo.c photo_job.c
+    gc2145_port.c "${gc2145_dir}/gc2145.c" bsp_camera.c bsp_photo.c photo_job.c
     storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
     ${ATOMCAM_APP_CORE} ${ATOMCAM_APP_FEATURES} "${app_dir}/gallery_media.c"
 )
@@ -28,6 +33,8 @@ armino_component_register(
     PRIV_REQUIRES "${priv_req}"
 )
 
+# Only include the settings header; do not compile ESP-IDF camera sources.
+target_include_directories(${COMPONENT_LIB} PRIVATE "${esp_camera_dir}")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ATOMCAM_EMBEDDED ATOMCAM_NO_PLAYER ATOMCAM_NO_VIDEO
 )

@@ -1,5 +1,5 @@
 #include "bsp_camera.h"
-#include "gc2145_sensor.h"
+#include "atomcam_gc2145.h"
 
 #include <components/system.h>
 #include <driver/gpio.h>

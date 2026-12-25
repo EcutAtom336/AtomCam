@@ -1,5 +1,6 @@
-#include "gc2145_sensor.h"
-#include "gc2145_regs.h"
+#include "atomcam_gc2145.h"
+#include "gc2145.h"
+#include "gc2145_port.h"
 
 #include <components/system.h>
 #include <driver/gpio.h>
@@ -13,10 +14,6 @@
 #define CAMERA_MCLK GPIO_27
 #define CAMERA_PWDN GPIO_54
 #define CAMERA_RESETB GPIO_55
-#define GC2145_ADDR 0x3c
-#define GC2145_ID_HIGH_REG 0xf0
-#define GC2145_ID_LOW_REG 0xf1
-#define GC2145_CHIP_ID 0x2145
 #define GC2145_TIMEOUT_MS 30
 
 static bool sensor_initialized;
@@ -99,7 +96,7 @@ static bk_err_t transfer_reg(uint8_t reg, uint8_t *value, bool read)
     static uint8_t data;
     data = read ? 0 : *value;
     const i2c_mem_param_t param = {
-        .dev_addr = GC2145_ADDR,
+        .dev_addr = GC2145_SCCB_ADDR,
         .mem_addr = reg,
         .mem_addr_size = I2C_MEM_ADDR_SIZE_8BIT,
         .data = &data,
@@ -114,89 +111,24 @@ static bk_err_t transfer_reg(uint8_t reg, uint8_t *value, bool read)
     return ret;
 }
 
-static bk_err_t detect_sensor(void)
+int gc2145_port_read(uint8_t reg, uint8_t *value)
 {
-    uint8_t high = 0, low = 0;
-    uint8_t reg = GC2145_ID_HIGH_REG;
-    bk_err_t ret = transfer_reg(reg, &high, true);
-    if (ret == BK_OK) {
-        reg = GC2145_ID_LOW_REG;
-        ret = transfer_reg(reg, &low, true);
-    }
-    if (ret != BK_OK) {
-        BK_LOGW(TAG, "GC2145 not detected: I2C1 addr=0x%02X reg=0x%02X read failed (%d)\r\n",
-                GC2145_ADDR, (unsigned)reg, (int)ret);
-        return ret;
-    }
-
-    unsigned id = ((unsigned)high << 8) | low;
-    if (id != GC2145_CHIP_ID) {
-        BK_LOGW(TAG, "GC2145 not detected: unexpected ID 0x%04X (expected 0x%04X)\r\n",
-                id, GC2145_CHIP_ID);
-        return BK_ERR_NOT_FOUND;
-    }
-    BK_LOGI(TAG, "GC2145 detected (id=0x%04X, I2C1 addr=0x%02X)\r\n", id, GC2145_ADDR);
-    return BK_OK;
+    return transfer_reg(reg, value, true);
 }
 
-static bk_err_t load_registers(const sensor_reg_t *table, const char *stage)
+int gc2145_port_write(uint8_t reg, uint8_t value)
 {
-    for (const sensor_reg_t *entry = table;
-         entry->reg != 0xff || entry->val != 0xff; ++entry) {
-        uint8_t value = entry->val;
-        bk_err_t ret = transfer_reg(entry->reg, &value, false);
-        if (ret != BK_OK) {
-            BK_LOGW(TAG, "%s failed: table entry %u reg=0x%02X (%d)\r\n",
-                    stage, (unsigned)(entry - table), (unsigned)entry->reg, (int)ret);
-            return ret;
-        }
-    }
-    return BK_OK;
+    return transfer_reg(reg, &value, false);
 }
 
-static bk_err_t verify_capture(void)
+void gc2145_port_delay_ms(unsigned ms)
 {
-    /* 0x99 can still read 0x11 until the next frame. The crop registers
-     * below, not the sampling ratio, determine the DMA frame dimensions. */
-    uint8_t ratio;
-    bk_err_t ret;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        if (attempt) rtos_delay_milliseconds(100);
-        ret = transfer_reg(0x99, &ratio, true);
-        if (ret != BK_OK) return ret;
-        if (ratio == 0x22) break;
-    }
-    if (ratio != 0x22) {
-        BK_LOGW(TAG, "GC2145 subsample 0x99=0x%02X expected 0x22 after 3 reads\r\n",
-                (unsigned)ratio);
-    }
-    /* Don't arm a fixed-size hardware write buffer if the sensor didn't
-     * accept the intended format, polarities and output window. */
-    static const sensor_reg_t expected[] = {
-        {0x84, 0x02}, {0x86, 0x03}, {0x90, 0x01},
-        {0x95, ATOMCAM_GC2145_HEIGHT >> 8}, {0x96, ATOMCAM_GC2145_HEIGHT & 0xff},
-        {0x97, ATOMCAM_GC2145_WIDTH >> 8}, {0x98, ATOMCAM_GC2145_WIDTH & 0xff},
-    };
-    for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
-        uint8_t reg = expected[i].reg, value;
-        ret = transfer_reg(reg, &value, true);
-        if (ret != BK_OK) return ret;
-        if (value != expected[i].val) {
-            BK_LOGW(TAG, "GC2145 capture 0x%02X=0x%02X expected 0x%02X\r\n",
-                    (unsigned)reg, (unsigned)value, (unsigned)expected[i].val);
-            return BK_FAIL;
-        }
-    }
-    uint8_t pads;
-    ret = transfer_reg(0xf2, &pads, true);
-    if (ret != BK_OK) return ret;
-    if ((pads & 0x1f) != 0x0f) {
-        BK_LOGW(TAG, "GC2145 DVP data/sync pads not enabled: 0x%02X\r\n", (unsigned)pads);
-        return BK_FAIL;
-    }
-    BK_LOGI(TAG, "GC2145 %ux%u YUYV ready\r\n",
-            (unsigned)ATOMCAM_GC2145_WIDTH, (unsigned)ATOMCAM_GC2145_HEIGHT);
-    return BK_OK;
+    rtos_delay_milliseconds(ms);
+}
+
+void gc2145_port_mismatch(uint8_t reg, uint8_t actual, uint8_t expected)
+{
+    BK_LOGW(TAG, "GC2145 register 0x%02X=0x%02X expected 0x%02X\r\n", reg, actual, expected);
 }
 
 bk_err_t atomcam_gc2145_boot(void)
@@ -218,25 +150,24 @@ bk_err_t atomcam_gc2145_boot(void)
         return ret;
     }
 
-    ret = detect_sensor();
-    // Espressif reset() and set_framesize(), without the original ESP32-only
-    // 15 MHz PCLK workaround. Keep the receiver off during the QVGA defaults.
-    uint8_t reset = 0xe0;
-    if (ret == BK_OK) ret = transfer_reg(0xfe, &reset, false);
-    if (ret == BK_OK) {
-        rtos_delay_milliseconds(100);
-        ret = load_registers(gc2145_init_regs, "GC2145 Espressif defaults");
+    uint16_t id;
+    ret = gc2145_read_id(&id);
+    if (ret == BK_OK && id != GC2145_CHIP_ID) {
+        BK_LOGW(TAG, "GC2145 not detected: unexpected ID 0x%04X\r\n", (unsigned)id);
+        ret = BK_ERR_NOT_FOUND;
     }
     if (ret == BK_OK) {
-        rtos_delay_milliseconds(100);
-        ret = load_registers(gc2145_480x320_regs, "GC2145 480x320 subsample");
+        BK_LOGI(TAG, "GC2145 detected (id=0x%04X, I2C1 addr=0x%02X)\r\n",
+                (unsigned)id, GC2145_SCCB_ADDR);
+        ret = gc2145_init(ATOMCAM_GC2145_WIDTH, ATOMCAM_GC2145_HEIGHT, GC2145_YUYV);
     }
-    if (ret == BK_OK) ret = verify_capture();
     if (ret != BK_OK) {
         (void)close_bus();
         stop_sensor();
         return ret;
     }
+    BK_LOGI(TAG, "GC2145 %ux%u YUYV ready\r\n",
+            (unsigned)ATOMCAM_GC2145_WIDTH, (unsigned)ATOMCAM_GC2145_HEIGHT);
     sensor_initialized = true;
     return BK_OK;
 }

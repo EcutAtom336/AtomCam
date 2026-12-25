@@ -12,7 +12,7 @@
 
 #include "app.h"
 #include "bsp_storage.h"
-#include "gc2145_sensor.h"
+#include "atomcam_gc2145.h"
 #include "keypad.h"
 #include "lcd_display.h"
 #include "storage.h"

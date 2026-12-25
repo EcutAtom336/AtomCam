@@ -1,3 +1,6 @@
 [submodule "embed/third_party/fatfs"]
 	path = embed/third_party/fatfs
 	url = https://github.com/abbrev/fatfs.git
+[submodule "embed/third_party/esp32-camera"]
+	path = embed/third_party/esp32-camera
+	url = https://github.com/espressif/esp32-camera.git

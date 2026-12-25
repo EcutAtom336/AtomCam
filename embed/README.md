@@ -57,12 +57,28 @@
 
 ## GC2145 取景与拍照
 
-- AP 启动时，`embed/ap/gc2145_sensor.c` 拉低 RESETB（GPIO55），启用 24 MHz MCLK（GPIO27），拉低 PWDN（GPIO54），再释放 RESETB。使用 AP 的硬件 I2C1（GPIO0/SCL、GPIO1/SDA，100 kHz；依赖板上外部上拉），从 7 位地址 `0x3C` 读取 `0xF0`、`0xF1`，仅 `0x2145` 判定为 GC2145。
+- AP 启动时，`embed/ap/gc2145_port.c` 拉低 RESETB（GPIO55），启用 24 MHz MCLK（GPIO27），拉低 PWDN（GPIO54），再释放 RESETB。使用 AP 的硬件 I2C1（GPIO0/SCL、GPIO1/SDA，100 kHz；依赖板上外部上拉），从 7 位地址 `0x3C` 读取 `0xF0`、`0xF1`，仅 `0x2145` 判定为 GC2145。
 - 初始化采用 [乐鑫 esp32-camera 的 GC2145 配置](https://github.com/espressif/esp32-camera/tree/823cf9d4056e47a926a095d9f7a3a250a9ee99cd/sensors)，居中读取 960×640 有效区域，2:1 子采样输出 480×320 YUYV，使用传感器自动曝光和白平衡。格式、同步、裁剪、尺寸和输出使能必须校验通过。子采样寄存器 0x99 在模式切换后可能暂时读到旧值，间隔 100 ms 最多读三次，持续不匹配会告警。
 - 打开相机才启动 DVP 接收。BK7258 在 PSRAM 中的字节顺序为 Cb/Y0/Cr/Y1，取景和拍照共用 BGR24 转换。丢弃未写入及色度无效的帧，首帧超时会重启接收器一次。退出相机停止采集。
 - 黑屏排查：本板曾因 U3 D2（VPIX）去耦电容 C19 对地短路，芯片 ID、内部彩条正常但实景几乎全黑。外部 AVDD/DVDD 正常不能排除内部电源故障，详见 [硬件参考](../docs/BK7258_COMPACT_连接关系与固件参考.md)。
 
 - 快门短按请求下一张有效帧，后台任务写入所选盘的 `photo/IMGnnnnn.BMP`，同步并关闭后再发布文件。Auto/External 优先使用已挂载的 TF，不可用时回退到板载 SD NAND；Internal 始终使用板载。已开始的写入若失败，不会改写到另一块盘。写入预算为 TF 20 秒、板载软件 SPI 60 秒（当前扇区传输仍受底层超时约束）；超时不发布照片。串口记录保存路径和耗时，慢写时约每两秒报告进度，失败时记录阶段及 FatFs 错误码。
+
+### GC2145 驱动与上游依赖
+
+- `embed/third_party/esp32-camera` 是固定版本的 Git 子模块。仅从 `sensors/private_include/gc2145_settings.h` 读取默认寄存器表，不编译 ESP-IDF 代码。子采样算法从同版本的 `sensors/gc2145.c` 移植，升级子模块时需单独核对算法与初始化序列。
+- `embed/components/gc2145/` 为通用 C 驱动。`gc2145_init()` 复位、加载默认表并设置模式；`gc2145_set_mode()` 只更新取景窗口、子采样和格式。支持 YUYV 和 RGB565，最大 1600×1200，宽高须为正偶数。移植到其他平台时实现 `gc2145_port.h` 的 SCCB 读写、延时和校验报告接口。
+- `embed/ap/atomcam_gc2145.h` 和 `gc2145_port.c` 负责 BK7258 上电复位、总线和生命周期。当前 `bsp_camera.c` 仍按 480×320 YUYV 分配缓冲和解码；切换分辨率或格式前必须停收 DVP，并同步修改采集端尺寸、内存预算及解码，不能仅调用驱动切换模式。
+
+从仓库根目录运行主机测试（不依赖 BK SDK）：
+
+```sh
+git submodule update --init --recursive
+cc -std=c11 -Wall -Wextra -Werror -Iembed/third_party/esp32-camera \
+  -Iembed/components/gc2145 embed/components/gc2145/gc2145.c \
+  embed/components/gc2145/tests/test_gc2145.c -o /tmp/atomcam-gc2145-test
+/tmp/atomcam-gc2145-test
+```
 
 ## 板载 SD NAND 与外置 TF 的 FatFs
 
