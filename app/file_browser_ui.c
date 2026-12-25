@@ -5,9 +5,14 @@
 #include <string.h>
 
 static lv_obj_t *screen, *previous, *title, *list, *message;
-static lv_obj_t *rows[BSP_STORAGE_BROWSER_MAX_ENTRIES];
-static bsp_storage_entry_t entries[BSP_STORAGE_BROWSER_MAX_ENTRIES];
-static bsp_storage_entry_t next_entries[BSP_STORAGE_BROWSER_MAX_ENTRIES];
+#ifdef ATOMCAM_EMBEDDED
+#define BROWSER_ENTRIES 48
+#else
+#define BROWSER_ENTRIES BSP_STORAGE_BROWSER_MAX_ENTRIES
+#endif
+static lv_obj_t *rows[BROWSER_ENTRIES];
+static bsp_storage_entry_t entries[BROWSER_ENTRIES];
+static bsp_storage_entry_t next_entries[BROWSER_ENTRIES];
 static char path[BSP_STORAGE_BROWSER_PATH_SIZE];
 static bsp_storage_disk_t disk;
 static int count, selected;
@@ -36,6 +41,9 @@ static void render(void)
     }
     if(count) lv_obj_scroll_to_view(rows[selected], LV_ANIM_OFF);
     else lv_label_set_text(message, "Empty directory");
+#ifdef ATOMCAM_EMBEDDED
+    if(count == BROWSER_ENTRIES) lv_label_set_text(message, "Listing limited to 48 entries");
+#endif
 }
 
 static void top(void)
@@ -117,7 +125,7 @@ void file_browser_ui_activate(void)
         }
     }
     /* Keep the current listing intact if the target cannot be opened. */
-    result = bsp_storage_list_directory(target, candidate, next_entries, BSP_STORAGE_BROWSER_MAX_ENTRIES);
+    result = bsp_storage_list_directory(target, candidate, next_entries, BROWSER_ENTRIES);
     if(result < 0) { lv_label_set_text(message, "Cannot open directory"); return; }
     memcpy(entries, next_entries, (size_t)result * sizeof(*entries));
     disk = target;
@@ -138,8 +146,12 @@ bool file_browser_ui_back(void)
     strcpy(parent, path);
     char *slash = strrchr(parent, '/');
     if(slash) *slash = '\0'; else parent[0] = '\0';
-    int result = bsp_storage_list_directory(disk, parent, next_entries, BSP_STORAGE_BROWSER_MAX_ENTRIES);
-    if(result < 0) { lv_label_set_text(message, "Cannot open directory"); return false; }
+    int result = bsp_storage_list_directory(disk, parent, next_entries, BROWSER_ENTRIES);
+    if(result < 0) {
+        top();
+        lv_label_set_text(message, "Disk or parent directory unavailable");
+        return false;
+    }
     memcpy(entries, next_entries, (size_t)result * sizeof(*entries));
     strcpy(path, parent);
     count = result;

@@ -31,17 +31,31 @@
 #define SD_WRITE_TIMEOUT_MS 500u
 #define TF_POLL_MS          20u
 #define TF_DEBOUNCE_MS      50u
+#define TF_FORMAT_BUDGET_MS 180000u
 
-enum { DISK_NAND, DISK_TF };
+enum { DISK_NAND = ATOMCAM_STORAGE_INTERNAL_DRIVE, DISK_TF = ATOMCAM_STORAGE_EXTERNAL_DRIVE };
 static FATFS volumes[FF_VOLUMES];
 static uint32_t sector_counts[FF_VOLUMES];
 static bool nand_block_addressed;
 static bool nand_write_protected;
+static unsigned nand_spi_half_us = 2;
+static bool tf_detect_ready;
 static bool tf_removed;
 static uint32_t tf_removed_at;
 static beken_mutex_t storage_mutex;
 static atomcam_tf_boot_status_t tf_boot_status;
 static uint8_t tf_bounce[SECTOR_SIZE] __attribute__((aligned(4)));
+static uint8_t tf_mkfs_work[4096] __attribute__((aligned(4)));
+static uint8_t tf_probe_sector[SECTOR_SIZE] __attribute__((aligned(4)));
+static uint32_t tf_probe_sectors;
+/* The lower three bits hold the state; the high bits identify this offer. */
+static uint32_t tf_format_token;
+static uint32_t io_started_ms, io_budget_ms; /* behind storage_mutex */
+
+static bool io_expired(void)
+{
+    return io_budget_ms && rtos_get_time() - io_started_ms >= io_budget_ms;
+}
 
 static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
 {
@@ -61,11 +75,13 @@ static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
 static uint8_t nand_spi_byte(uint8_t tx)
 {
     uint8_t rx = 0;
+    const unsigned half_us = nand_spi_half_us;
     for (unsigned bit = 0; bit < 8; ++bit) {
-        bk_gpio_set_output_value(NAND_MOSI, (tx & 0x80u) != 0);
-        bk_delay_us(2);
+        if (tx & 0x80u) bk_gpio_set_output_high(NAND_MOSI);
+        else bk_gpio_set_output_low(NAND_MOSI);
+        bk_delay_us(half_us);
         bk_gpio_set_output_high(NAND_CLK);
-        bk_delay_us(2);
+        bk_delay_us(half_us);
         rx = (uint8_t)((rx << 1) | bk_gpio_get_input(NAND_MISO));
         bk_gpio_set_output_low(NAND_CLK);
         tx <<= 1;
@@ -92,7 +108,7 @@ static bool nand_spi_wait_ready(void)
     uint32_t start = rtos_get_time();
     do {
         if (nand_spi_byte(0xFF) == 0xFF) return true;
-    } while (rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
+    } while (!io_expired() && rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
     return false;
 }
 
@@ -189,6 +205,7 @@ static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
 
 static uint32_t init_onboard_nand(void)
 {
+    nand_spi_half_us = 2; /* Keep identification under the 400 kHz limit. */
     /* Deselect before driving CLK; GPIO2–5 are independent of the TF SDIO bus. */
     bk_err_t ret = setup_gpio(NAND_CS, true, true);
     if (ret == BK_OK) ret = setup_gpio(NAND_CLK, true, false);
@@ -263,8 +280,15 @@ static uint32_t init_onboard_nand(void)
         return 0;
     }
     nand_write_protected = (csd[14] & 0x30u) != 0; /* CSD bits 13:12 */
+    /* Use a conservative faster data clock only after a CRC-checked read. */
+    uint8_t fast_csd[SD_REG_BYTES];
+    nand_spi_half_us = 1;
+    if (!nand_read_data(9, 0, fast_csd, sizeof(fast_csd)) || memcmp(csd, fast_csd, sizeof(csd))) {
+        nand_spi_half_us = 2;
+    }
     BK_LOGI(TAG, "onboard SD NAND detected (SPI, MID=0x%02x, OCR=0x%08lx, %lu sectors, %lu MiB)\r\n",
             (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, (unsigned long)(sectors / 2048u));
+    BK_LOGI(TAG, "SD NAND SPI data half-period delay=%u us\r\n", nand_spi_half_us);
     return sectors;
 
 command_failed:
@@ -368,6 +392,7 @@ DSTATUS disk_initialize(BYTE drive)
 static DRESULT check_io(BYTE drive, LBA_t sector, UINT count)
 {
     if (drive >= FF_VOLUMES || !count) return RES_PARERR;
+    if (io_expired()) return RES_ERROR;
     if (disk_status(drive) & STA_NOINIT) return RES_NOTRDY;
     /* Subtract rather than add so a wrapped request can never pass. */
     if (sector >= sector_counts[drive] || count > sector_counts[drive] - sector) return RES_PARERR;
@@ -377,9 +402,13 @@ static DRESULT check_io(BYTE drive, LBA_t sector, UINT count)
 static DRESULT tf_transfer(BYTE *read_buf, const BYTE *write_buf, LBA_t sector, UINT count)
 {
     while (count) {
+        if (io_expired()) return RES_ERROR;
         if (disk_status(DISK_TF) & STA_NOINIT) return RES_NOTRDY;
         bool unaligned = ((uintptr_t)(read_buf ? read_buf : write_buf) & 3u) != 0;
-        UINT chunk = unaligned ? 1u : (count > 64u ? 64u : count);
+        /* The SDK can spend 512 ms per block and continue after a PIO
+         * write timeout. A single sector prevents that masking the error. */
+        UINT limit = io_budget_ms ? (write_buf ? 1u : 4u) : 64u;
+        UINT chunk = unaligned ? 1u : (count > limit ? limit : count);
         size_t bytes = chunk * SECTOR_SIZE;
         bk_err_t ret;
         if (read_buf) {
@@ -409,7 +438,7 @@ DRESULT disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count)
     if (ret != RES_OK) return ret;
     if (drive == DISK_TF) return tf_transfer(data, NULL, sector, count);
     for (UINT i = 0; i < count; ++i, data += SECTOR_SIZE) {
-        if (!nand_read_data(17, nand_address(sector + i), data, SECTOR_SIZE)) return RES_ERROR;
+        if (io_expired() || !nand_read_data(17, nand_address(sector + i), data, SECTOR_SIZE)) return RES_ERROR;
     }
     return RES_OK;
 }
@@ -422,7 +451,7 @@ DRESULT disk_write(BYTE drive, const BYTE *data, LBA_t sector, UINT count)
     if (disk_status(drive) & STA_PROTECT) return RES_WRPRT;
     if (drive == DISK_TF) return tf_transfer(NULL, data, sector, count);
     for (UINT i = 0; i < count; ++i, data += SECTOR_SIZE) {
-        if (!nand_write_sector(sector + i, data)) return RES_ERROR;
+        if (io_expired() || !nand_write_sector(sector + i, data)) return RES_ERROR;
     }
     return RES_OK;
 }
@@ -434,6 +463,7 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *data)
     if (!data && cmd != CTRL_SYNC) return RES_PARERR;
     switch (cmd) {
     case CTRL_SYNC:
+        if (io_expired()) return RES_ERROR;
         if (drive == DISK_TF) {
             if (bk_sd_card_rw_sync() != BK_OK) return RES_ERROR;
             /* The SDK can stop the transfer before card programming finishes. */
@@ -442,7 +472,7 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *data)
                 if (disk_status(drive) & STA_NOINIT) return RES_NOTRDY;
                 if (bk_sd_card_get_card_state() == SD_CARD_TRANSFER) return RES_OK;
                 rtos_delay_milliseconds(5);
-            } while (rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
+            } while (!io_expired() && rtos_get_time() - start < SD_WRITE_TIMEOUT_MS);
             return RES_ERROR;
         }
         bk_gpio_set_output_low(NAND_CS);
@@ -456,24 +486,24 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *data)
         *(WORD *)data = SECTOR_SIZE;
         return RES_OK;
     case GET_BLOCK_SIZE:
-        *(DWORD *)data = 1; /* Erase geometry unknown; formatting is disabled. */
+        *(DWORD *)data = 1; /* Erase geometry unknown. */
         return RES_OK;
     default:
         return RES_PARERR;
     }
 }
 
-static bool mount_volume(BYTE drive, const char *path)
+static FRESULT mount_volume(BYTE drive, const char *path)
 {
     FRESULT ret = f_mount(&volumes[drive], path, 1);
-    if (ret == FR_OK && drive == DISK_TF) {
+    if (drive == DISK_TF && (ret == FR_OK || ret == FR_NO_FILESYSTEM)) {
         /* End any open SDIO read transaction left by the mount probe. */
         DRESULT sync = disk_ioctl(drive, CTRL_SYNC, NULL);
         if (sync != RES_OK) ret = sync == RES_NOTRDY ? FR_NOT_READY : FR_DISK_ERR;
     }
     if (ret == FR_OK) {
         BK_LOGI(TAG, "%s mounted (FatFs)\r\n", path);
-        return true;
+        return FR_OK;
     }
 
     (void)f_mount(NULL, path, 0);
@@ -482,7 +512,27 @@ static bool mount_volume(BYTE drive, const char *path)
     } else {
         BK_LOGW(TAG, "%s mount failed (FatFs=%d)\r\n", path, (int)ret);
     }
-    return false;
+    return ret;
+}
+
+uint32_t atomcam_tf_format_snapshot(void)
+{
+    return __atomic_load_n(&tf_format_token, __ATOMIC_ACQUIRE);
+}
+
+bool atomcam_tf_format_request(uint32_t token)
+{
+    if (atomcam_tf_format_state(token) != ATOMCAM_TF_FORMAT_OFFERED) return false;
+    uint32_t queued = (token & ~7u) | ATOMCAM_TF_FORMAT_QUEUED;
+    return __atomic_compare_exchange_n(&tf_format_token, &token, queued, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void tf_format_publish(atomcam_tf_format_state_t state, bool new_offer)
+{
+    uint32_t epoch = atomcam_tf_format_snapshot() & ~7u;
+    if (new_offer) epoch += 8u;
+    __atomic_store_n(&tf_format_token, epoch | (uint32_t)state, __ATOMIC_RELEASE);
 }
 
 static void tf_stop(void)
@@ -495,6 +545,7 @@ static void tf_stop(void)
 
 static void tf_unmount(void)
 {
+    tf_format_publish(ATOMCAM_TF_FORMAT_IDLE, false);
     if (!sector_counts[DISK_TF]) return;
     /* The media may already be gone. Invalidate handles without syncing files. */
     (void)f_mount(NULL, ATOMCAM_STORAGE_EXTERNAL, 0);
@@ -502,14 +553,65 @@ static void tf_unmount(void)
     tf_stop();
 }
 
-static bool tf_mount(void)
+static bool tf_read_format_probe(void *sector)
 {
+    DRESULT read = disk_read(DISK_TF, sector, 0, 1);
+    return disk_ioctl(DISK_TF, CTRL_SYNC, NULL) == RES_OK && read == RES_OK;
+}
+
+static atomcam_tf_boot_status_t tf_mount(void)
+{
+    tf_format_publish(ATOMCAM_TF_FORMAT_IDLE, false);
     tf_removed = false;
     sector_counts[DISK_TF] = init_tf_card();
-    if (!sector_counts[DISK_TF]) return false;
-    if (mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL)) return true;
+    if (!sector_counts[DISK_TF]) return ATOMCAM_TF_MOUNT_FAILED;
+    FRESULT result = mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL);
+    if (result == FR_OK) return ATOMCAM_TF_MOUNTED;
+    if (result == FR_NO_FILESYSTEM && tf_read_format_probe(tf_probe_sector)) {
+        tf_probe_sectors = sector_counts[DISK_TF];
+        tf_format_publish(ATOMCAM_TF_FORMAT_OFFERED, true);
+        BK_LOGW(TAG, "TF needs format; Settings > External > F1 to review\r\n");
+        return ATOMCAM_TF_NEEDS_FORMAT;
+    }
     tf_stop();
-    return false;
+    return ATOMCAM_TF_MOUNT_FAILED;
+}
+
+/* Runs on the hotplug task with exclusive FatFs/SDIO access. Only the
+ * physically separate TF drive is ever passed to the formatter. */
+static void tf_format_confirmed(void)
+{
+    tf_format_publish(ATOMCAM_TF_FORMAT_RUNNING, false);
+    const char *stage = "check card";
+    FRESULT result = FR_NOT_READY;
+    if (sector_counts[DISK_TF] == tf_probe_sectors && tf_read_format_probe(tf_mkfs_work) &&
+        memcmp(tf_probe_sector, tf_mkfs_work, sizeof(tf_probe_sector)) == 0) {
+        result = mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL);
+        if (result == FR_OK) {
+            BK_LOGI(TAG, "TF format skipped: a filesystem now mounts\r\n");
+            tf_format_publish(ATOMCAM_TF_FORMAT_IDLE, false);
+            return;
+        }
+        if (result == FR_NO_FILESYSTEM && disk_status(DISK_TF) == 0) {
+            const MKFS_PARM options = {.fmt = FM_ANY, .n_fat = 2};
+            stage = "mkfs";
+            BK_LOGW(TAG, "Formatting confirmed TF 1: (%lu sectors)\r\n", (unsigned long)tf_probe_sectors);
+            atomcam_storage_limit_io(rtos_get_time(), TF_FORMAT_BUDGET_MS);
+            result = f_mkfs(ATOMCAM_STORAGE_EXTERNAL, &options, tf_mkfs_work, sizeof(tf_mkfs_work));
+            atomcam_storage_limit_io(0, 0);
+            if (result == FR_OK) {
+                stage = "remount";
+                result = mount_volume(DISK_TF, ATOMCAM_STORAGE_EXTERNAL);
+            }
+        }
+    }
+    if (result == FR_OK) {
+        BK_LOGI(TAG, "TF format complete; 1: ready\r\n");
+        tf_format_publish(ATOMCAM_TF_FORMAT_DONE, false);
+    } else {
+        BK_LOGW(TAG, "TF format failed at %s (FatFs=%d); no automatic retry\r\n", stage, (int)result);
+        tf_format_publish(ATOMCAM_TF_FORMAT_FAILED, false);
+    }
 }
 
 bool atomcam_storage_acquire(void)
@@ -517,9 +619,40 @@ bool atomcam_storage_acquire(void)
     return storage_mutex && rtos_lock_mutex(&storage_mutex) == BK_OK;
 }
 
+bool atomcam_storage_try_acquire(void)
+{
+    return storage_mutex && rtos_trylock_mutex(&storage_mutex) == BK_OK;
+}
+
+void atomcam_storage_limit_io(uint32_t started_ms, uint32_t budget_ms)
+{
+    io_started_ms = started_ms;
+    io_budget_ms = budget_ms;
+}
+
 void atomcam_storage_release(void)
 {
+    io_budget_ms = 0;
     (void)rtos_unlock_mutex(&storage_mutex);
+}
+
+atomcam_storage_volume_status_t atomcam_storage_volume(unsigned drive, const FATFS **fs)
+{
+    if (fs) *fs = NULL;
+    if (drive >= FF_VOLUMES) return ATOMCAM_VOLUME_ERROR;
+    if (drive == DISK_TF) {
+        if (!tf_detect_ready) return ATOMCAM_VOLUME_ERROR;
+        /* Check disk_status first so a sampled removal invalidates this card
+         * even before the hotplug task has debounced the edge. */
+        DSTATUS status = disk_status(drive);
+        if (tf_removed || (!sector_counts[drive] && !tf_present())) return ATOMCAM_VOLUME_ABSENT;
+        if (status & STA_NOINIT) return ATOMCAM_VOLUME_ERROR;
+    } else if (disk_status(drive) & STA_NOINIT) {
+        return ATOMCAM_VOLUME_ERROR;
+    }
+    if (!volumes[drive].fs_type) return ATOMCAM_VOLUME_ERROR;
+    if (fs) *fs = &volumes[drive];
+    return ATOMCAM_VOLUME_MOUNTED;
 }
 
 static void tf_monitor(void *arg)
@@ -527,7 +660,8 @@ static void tf_monitor(void *arg)
     (void)arg;
     bool candidate = tf_present();
     uint32_t candidate_since = rtos_get_time();
-    bool present = tf_boot_status == ATOMCAM_TF_MOUNTED || tf_boot_status == ATOMCAM_TF_MOUNT_FAILED;
+    bool present = tf_boot_status == ATOMCAM_TF_MOUNTED || tf_boot_status == ATOMCAM_TF_MOUNT_FAILED ||
+                   tf_boot_status == ATOMCAM_TF_NEEDS_FORMAT;
     bool known = present || tf_boot_status == ATOMCAM_TF_NOT_INSERTED;
     for (;;) {
         bool sample = tf_present();
@@ -535,13 +669,15 @@ static void tf_monitor(void *arg)
             candidate = sample;
             candidate_since = rtos_get_time();
         }
-        if (rtos_get_time() - candidate_since >= TF_DEBOUNCE_MS && atomcam_storage_acquire()) {
-            /* A FatFs caller may have held the lock across a change in GPIO8. */
+        if (atomcam_storage_try_acquire()) {
+            /* Latch even a removal sampled before the debounce completes. */
             sample = tf_present();
+            if (!sample && sector_counts[DISK_TF]) (void)disk_status(DISK_TF);
+            bool stable = rtos_get_time() - candidate_since >= TF_DEBOUNCE_MS;
             if (sample != candidate) {
                 candidate = sample;
                 candidate_since = rtos_get_time();
-            } else if (!known || candidate != present) {
+            } else if (stable && (!known || candidate != present)) {
                 if (candidate) {
                     BK_LOGI(TAG, "TF card inserted (GPIO8 low)\r\n");
                     tf_mount();
@@ -552,11 +688,15 @@ static void tf_monitor(void *arg)
                 }
                 present = candidate;
                 known = true;
-            } else if (present && tf_removed && rtos_get_time() - tf_removed_at >= TF_DEBOUNCE_MS) {
+            } else if (stable && present && candidate && tf_removed &&
+                       rtos_get_time() - tf_removed_at >= TF_DEBOUNCE_MS) {
                 /* I/O saw GPIO8 go high, even if polling missed the short edge. */
                 BK_LOGW(TAG, "TF card detect changed during I/O; reinitializing 1:\r\n");
                 tf_unmount();
                 tf_mount();
+            } else if (stable && present && candidate && !tf_removed &&
+                       atomcam_tf_format_state(atomcam_tf_format_snapshot()) == ATOMCAM_TF_FORMAT_QUEUED) {
+                tf_format_confirmed();
             }
             atomcam_storage_release();
         }
@@ -582,7 +722,7 @@ static atomcam_tf_boot_status_t tf_probe_at_boot(void)
         return ATOMCAM_TF_NOT_INSERTED;
     }
     BK_LOGI(TAG, "TF card inserted (GPIO8 low)\r\n");
-    return tf_mount() ? ATOMCAM_TF_MOUNTED : ATOMCAM_TF_MOUNT_FAILED;
+    return tf_mount();
 }
 
 atomcam_storage_boot_result_t atomcam_storage_boot(void)
@@ -594,7 +734,7 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
         return result;
     }
     if (atomcam_storage_acquire()) {
-        result.internal_mounted = mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL);
+        result.internal_mounted = mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL) == FR_OK;
         atomcam_storage_release();
     }
     ret = setup_gpio(TF_DET, false, false);
@@ -603,11 +743,12 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
         return result;
     }
     if (!atomcam_storage_acquire()) return result;
+    tf_detect_ready = true;
     tf_boot_status = tf_probe_at_boot();
     atomcam_storage_release();
 
     ret = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "atomcam_tf",
-                             tf_monitor, 4096, NULL);
+                             tf_monitor, 6144, NULL);
     if (ret == BK_OK) {
         result.tf = tf_boot_status;
     } else {

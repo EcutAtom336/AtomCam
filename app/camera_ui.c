@@ -86,6 +86,7 @@ void camera_ui_create(int32_t width, int32_t height)
     lv_obj_set_size(viewfinder_img, width, height);
     lv_obj_set_pos(viewfinder_img, 0, 0);
 
+#ifndef ATOMCAM_EMBEDDED
     lv_obj_t * overlay_label = lv_label_create(camera_scr);
     lv_obj_set_pos(overlay_label, 8, 8);
     lv_obj_set_style_text_color(overlay_label, lv_color_hex(0xffffff), 0);
@@ -107,6 +108,8 @@ void camera_ui_create(int32_t width, int32_t height)
                     bat, app_config.battery_level);
         lv_label_set_text(overlay_label, buf);
     }
+
+#endif
 
     /* Draw the two pictograms using LVGL primitives, independent of fonts. */
     mode_camera = lv_obj_create(camera_scr);

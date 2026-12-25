@@ -14,8 +14,13 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
 endif()
 
 set(incs . "${app_dir}" "${fatfs_dir}")
-set(srcs ap_main.c lcd_display.c ui_port.c keypad.c gc2145_sensor.c gc2145_regs.c storage.c ${fatfs_srcs} ${ATOMCAM_APP_CORE})
-set(priv_req media_service multimedia lvgl)
+set(srcs
+    ap_main.c lcd_display.c ui_port.c keypad.c
+    gc2145_sensor.c gc2145_regs.c bsp_camera.c bsp_photo.c photo_job.c
+    storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
+    ${ATOMCAM_APP_CORE} ${ATOMCAM_APP_FEATURES} "${app_dir}/gallery_media.c"
+)
+set(priv_req media_service multimedia media_utils lvgl)
 
 armino_component_register(
     SRCS "${srcs}"
@@ -23,4 +28,6 @@ armino_component_register(
     PRIV_REQUIRES "${priv_req}"
 )
 
-target_compile_definitions(${COMPONENT_LIB} PRIVATE ATOMCAM_LCD_ONLY)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    ATOMCAM_EMBEDDED ATOMCAM_NO_PLAYER ATOMCAM_NO_VIDEO
+)

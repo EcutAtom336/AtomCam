@@ -5,16 +5,20 @@ set(ATOMCAM_APP_CORE
     "${CMAKE_CURRENT_LIST_DIR}/status_bar.c"
 )
 
-# Only include these modules when the corresponding BSP is available.
-set(ATOMCAM_APP_FULL
+# Shared Camera, Gallery, Files and Settings (media capabilities vary by BSP).
+set(ATOMCAM_APP_FEATURES
     "${CMAKE_CURRENT_LIST_DIR}/app_config.c"
     "${CMAKE_CURRENT_LIST_DIR}/camera_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/file_browser_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/gallery_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/photo_viewer_ui.c"
-    "${CMAKE_CURRENT_LIST_DIR}/player_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/setting_item.c"
     "${CMAKE_CURRENT_LIST_DIR}/settings_ui.c"
+)
+
+set(ATOMCAM_APP_FULL
+    ${ATOMCAM_APP_FEATURES}
+    "${CMAKE_CURRENT_LIST_DIR}/player_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/text_input_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/wifi_simulator.c"
 )

@@ -1,11 +1,11 @@
 # Application and BSP boundary
 
-The Linux simulator and BK7258 firmware share `app.c`, `main_ui.c` and
-`status_bar.c`. The source lists are defined in `sources.cmake`. Both platforms
-initialize their own LVGL display before calling the shared application entry
-point. The `ATOMCAM_LCD_ONLY` firmware build excludes full application services;
-`app_init_lcd_only(width, height)` also lets the simulator preview that same Home
-without initializing storage, input or media.
+The Linux simulator and BK7258 firmware share the application entry point and
+the page sources listed in `sources.cmake`. Both platforms initialize their own
+LVGL display first. BK7258 builds Camera, Gallery, Files and Settings; the
+simulator additionally builds the player, video and simulated Wi-Fi services.
+`app_init_lcd_only(width, height)` lets the simulator preview Home without
+initializing storage, input or media.
 
 `app/bsp_*.h` defines the application-facing interfaces. The full simulator
 implementations are in `sim/bsp/`:
@@ -20,8 +20,8 @@ implementations are in `sim/bsp/`:
   mounted and usable; it must not create a substitute when internal storage is missing.
   External storage is optional. Capacity queries must run asynchronously: totals are
   requested on entering Settings, while free space is requested only after selecting
-  the corresponding disk row and pressing Enter. Returned media paths must also be readable by the
-  configured LVGL filesystem/image decoder.
+  the corresponding disk row and pressing Enter. Media paths are interpreted
+  by the platform decoder: LVGL on Linux, FatFs on BK7258.
 - `bsp_photo.h`: save a frame; its callback is synchronous on successful save.
 - `bsp_video.h`: start/stop recording and submit packed camera frames. The Linux
   backend owns the encoder process and audio capture.
@@ -84,11 +84,10 @@ and Left/Right seek by 10 seconds in either state.
 Video and audio run in separate processes, so synchronization and seek position
 are approximate. Actual capture and playback depend on accessible audio devices.
 
-To enable the full app on BK7258, implement the corresponding BSP services and
-extend the firmware source list and capabilities. Keep hardware callbacks out of
-LVGL by delivering input and UI updates on the UI task. Verify mounting, image
-decoders and camera/display memory budgets first. Gallery and photo viewing still
-use LVGL private image-decoder types from the simulator's pinned 9.6 revision;
-port those before enabling the media pages on the SDK's LVGL 9.3.
+On BK7258, the input port delivers debounced transitions on the UI task,
+after the boot diagnostics are dismissed. DVP frame conversion, photo saves,
+and gallery file operations run off the UI task. The board uses the SDK LVGL
+9.3 with a bounded BMP reader instead of the Linux decoder internals. See
+[`embed/README.md`](../embed/README.md) for firmware behavior and board tests.
 
 See [`sim/README.md`](../sim/README.md) for the simulator build and smoke tests.

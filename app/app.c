@@ -5,20 +5,33 @@
 #ifndef ATOMCAM_LCD_ONLY
 #include <string.h>
 #include <stdio.h>
+#include "src/misc/cache/instance/lv_image_cache.h"
+#ifdef ATOMCAM_EMBEDDED
+#include "photo_job.h"
+#include "ui_port.h"
+#endif
 #include "bsp_camera.h"
 #include "bsp_input.h"
 #include "bsp_photo.h"
+#ifndef ATOMCAM_NO_VIDEO
 #include "bsp_video.h"
+#endif
+#ifndef ATOMCAM_EMBEDDED
 #include "bsp_system.h"
+#endif
 #include "app_config.h"
 #include "camera_ui.h"
 #include "settings_ui.h"
 #include "gallery_ui.h"
 #include "file_browser_ui.h"
+#ifndef ATOMCAM_NO_PLAYER
 #include "player_ui.h"
 #include "bsp_audio.h"
+#endif
+#ifndef ATOMCAM_EMBEDDED
 #include "text_input_ui.h"
 #include "wifi_simulator.h"
+#endif
 
 static lv_timer_t * camera_timer = NULL;
 static lv_draw_buf_t * camera_draw_buf = NULL;
@@ -27,10 +40,19 @@ static bool gallery_visible = false;
 static bool file_browser_visible = false;
 static bool file_browser_shutter_pending = false;
 static bool camera_active = false;
+#ifdef ATOMCAM_EMBEDDED
+#define CAMERA_FRAME_TIMEOUT_MS 1500u
+static bool photo_requested, photo_saving, preview_waiting;
+static uint32_t photo_requested_at, preview_started_at, photo_started_at;
+static bool photo_slow;
+#endif
+#ifndef ATOMCAM_NO_VIDEO
 static bool camera_video_mode = false;
 static bool recording_session = false;
 static uint32_t recording_started_at;
+#endif
 static int32_t preview_width, preview_height;
+#ifndef ATOMCAM_EMBEDDED
 static lv_timer_t * text_enter_timer;
 static bool text_enter_down, text_enter_consumed;
 static uint32_t text_enter_started;
@@ -45,7 +67,9 @@ static void text_enter_long_cb(lv_timer_t * timer)
         text_input_ui_finish(true);
     }
 }
+#endif
 
+#ifndef ATOMCAM_NO_PLAYER
 static bool player_visible, player_list_visible, player_playing;
 static char player_paths[BSP_AUDIO_MAX_TRACKS][BSP_AUDIO_PATH_SIZE];
 static size_t player_count, player_index, player_selection;
@@ -139,6 +163,7 @@ static void player_open(void)
     player_ui_show();
     player_start();
 }
+#endif
 
 #define SHUTTER_LONG_PRESS_MS 1000
 static lv_timer_t * shutter_timer = NULL;
@@ -146,24 +171,43 @@ static bool shutter_down = false;
 static bool camera_shutter_pending = false;
 static uint32_t shutter_pressed_at;
 
+static void release_preview(void)
+{
+    if(!camera_draw_buf) return;
+    lv_image_set_src(camera_ui_get_viewfinder(), NULL);
+    lv_image_cache_drop(camera_draw_buf);
+    lv_draw_buf_destroy(camera_draw_buf);
+    camera_draw_buf = NULL;
+}
+
 static void camera_return_home(void)
 {
+#ifdef ATOMCAM_EMBEDDED
+    photo_requested = false;
+#endif
     bsp_camera_stop();
     camera_active = false;
+    release_preview();
     camera_ui_clear_focus();
     main_ui_update_status_bar();
     main_ui_show();
+#ifdef ATOMCAM_EMBEDDED
+    if(photo_saving) status_bar_set_title("Home | Saving photo");
+#endif
 }
 
 static void camera_shutter_long(void)
 {
+#ifndef ATOMCAM_NO_VIDEO
     if(recording_session) {
         if(bsp_video_stop() != 0)
             camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
         recording_session = false;
         camera_ui_set_recording(false, 0);
+        return;
     }
-    else camera_return_home();
+#endif
+    camera_return_home();
 }
 
 static void shutter_long_press_cb(lv_timer_t * timer)
@@ -185,7 +229,40 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 {
     LV_UNUSED(timer);
 
+#ifdef ATOMCAM_EMBEDDED
+    if(photo_saving) {
+        int result = atomcam_photo_poll();
+        if(result) {
+            photo_saving = false;
+            if(camera_active) {
+                camera_ui_show_status(result > 0 ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_CLOSE " Save failed",
+                                      lv_color_hex(result > 0 ? 0x00ff00 : 0xff6060));
+            } else if(main_ui_is_visible()) {
+                status_bar_set_title(result > 0 ? "Home | Photo saved" : "Home | Save failed");
+            }
+        } else {
+            if(!photo_slow && lv_tick_elaps(photo_started_at) >= 5000) {
+                photo_slow = true;
+                if(camera_active) camera_ui_show_status("Storage slow - hold shutter to exit", lv_color_hex(0xffd580));
+                else if(main_ui_is_visible()) status_bar_set_title("Home | Storage still busy");
+            }
+            /* Keep the last preview, and leave the bus to the storage worker. */
+            return;
+        }
+    }
+#endif
     if(!camera_active) return;
+#ifdef ATOMCAM_EMBEDDED
+    if(photo_requested && lv_tick_elaps(photo_requested_at) >= CAMERA_FRAME_TIMEOUT_MS) {
+        photo_requested = false;
+        camera_ui_show_status("No camera frame", lv_color_hex(0xff6060));
+    }
+    if(preview_waiting && lv_tick_elaps(preview_started_at) >= CAMERA_FRAME_TIMEOUT_MS) {
+        preview_waiting = false;
+        camera_ui_show_status("No camera frame", lv_color_hex(0xff6060));
+    }
+#endif
+#ifndef ATOMCAM_NO_VIDEO
     if(recording_session && !bsp_video_is_recording()) {
         bsp_video_stop();
         recording_session = false;
@@ -194,18 +271,19 @@ static void camera_update_timer_cb(lv_timer_t * timer)
     }
     if(recording_session)
         camera_ui_set_recording(true, lv_tick_elaps(recording_started_at));
+#endif
     if(!bsp_camera_is_ready()) return;
 
     bsp_camera_frame_t frame = {0};
-    memset(&frame, 0, sizeof(frame));
-
     if(bsp_camera_capture(&frame) == 0) {
+#ifndef ATOMCAM_NO_VIDEO
         if(recording_session && bsp_video_write(&frame) != 0) {
             bsp_video_stop();
             recording_session = false;
             camera_ui_set_recording(false, 0);
             camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
         }
+#endif
         int cam_w = frame.width, cam_h = frame.height;
         uint32_t out_w = 0, out_h = 0;
         if(cam_w > 0 && cam_h > 0 && preview_width > 0 && preview_height > 0 &&
@@ -221,24 +299,57 @@ static void camera_update_timer_cb(lv_timer_t * timer)
             if(!out_w) out_w = 1;
             if(!out_h) out_h = 1;
         }
-        lv_draw_buf_t * new_buf = out_w && out_h ? lv_draw_buf_create(out_w, out_h, LV_COLOR_FORMAT_RGB888, 0) : NULL;
-        if(new_buf) {
-            for(uint32_t y = 0; y < out_h; y++) {
-                const uint8_t * src = frame.data + (size_t)((uint64_t)y * cam_h / out_h) * cam_w * 3;
-                uint8_t * dst = new_buf->data + (size_t)y * new_buf->header.stride;
-                for(uint32_t x = 0; x < out_w; x++)
-                    memcpy(dst + x * 3, src + (size_t)((uint64_t)x * cam_w / out_w) * 3, 3);
+        if(out_w && out_h) {
+            bool new_buffer = !camera_draw_buf || camera_draw_buf->header.w != out_w ||
+                              camera_draw_buf->header.h != out_h;
+            if(new_buffer) {
+                release_preview();
+#ifdef ATOMCAM_EMBEDDED
+                camera_draw_buf = atomcam_ui_create_preview(out_w, out_h);
+#else
+                camera_draw_buf = lv_draw_buf_create(out_w, out_h, LV_COLOR_FORMAT_RGB888, 0);
+#endif
             }
-            lv_obj_t * image = camera_ui_get_viewfinder();
-            lv_obj_set_size(image, out_w, out_h);
-            lv_obj_center(image);
-            lv_image_set_src(image, new_buf);
-
             if(camera_draw_buf) {
-                lv_draw_buf_destroy(camera_draw_buf);
+                for(uint32_t y = 0; y < out_h; y++) {
+                    const uint8_t * src = frame.data + (size_t)((uint64_t)y * cam_h / out_h) * cam_w * 3;
+                    uint8_t * dst = camera_draw_buf->data + (size_t)y * camera_draw_buf->header.stride;
+                    for(uint32_t x = 0; x < out_w; x++) {
+                        const uint8_t * px = src + (size_t)((uint64_t)x * cam_w / out_w) * 3;
+#ifdef ATOMCAM_EMBEDDED
+                        ((uint16_t *)dst)[x] = ((px[2] >> 3) << 11) | ((px[1] >> 2) << 5) | (px[0] >> 3);
+#else
+                        memcpy(dst + x * 3, px, 3);
+#endif
+                    }
+                }
+                lv_obj_t * image = camera_ui_get_viewfinder();
+                if(new_buffer) {
+                    lv_obj_set_size(image, out_w, out_h);
+                    lv_obj_center(image);
+                    lv_image_set_src(image, camera_draw_buf);
+#ifdef ATOMCAM_EMBEDDED
+                    preview_waiting = false;
+                    camera_ui_show_status("", lv_color_hex(0xffffff));
+#endif
+                }
+                else {
+                    lv_image_cache_drop(camera_draw_buf);
+                    lv_obj_invalidate(image);
+                }
             }
-            camera_draw_buf = new_buf;
         }
+#ifdef ATOMCAM_EMBEDDED
+        if(photo_requested) {
+            photo_requested = false;
+            bsp_camera_stop();
+            photo_started_at = lv_tick_get();
+            photo_slow = false;
+            photo_saving = atomcam_photo_submit(&frame);
+            camera_ui_show_status(photo_saving ? "Saving..." : "Save failed",
+                                  lv_color_hex(photo_saving ? 0xffffff : 0xff6060));
+        }
+#endif
         bsp_camera_free(&frame);
     }
 }
@@ -246,7 +357,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 static void init_camera_display(void)
 {
     camera_timer = lv_timer_create(camera_update_timer_cb, 33, NULL);
-    lv_timer_set_repeat_count(camera_timer, -1);
+    if(camera_timer) lv_timer_set_repeat_count(camera_timer, -1);
 }
 
 static void deinit_camera_display(void)
@@ -255,12 +366,10 @@ static void deinit_camera_display(void)
         lv_timer_delete(camera_timer);
         camera_timer = NULL;
     }
-    if(camera_draw_buf) {
-        lv_draw_buf_destroy(camera_draw_buf);
-        camera_draw_buf = NULL;
-    }
+    release_preview();
 }
 
+#ifndef ATOMCAM_EMBEDDED
 static void on_photo_saved(const bsp_photo_event_t * event, void * user_data)
 {
     LV_UNUSED(user_data);
@@ -294,8 +403,18 @@ static void capture_photo(void)
     }
 }
 
+#endif
+
 static void camera_shutter_short(void)
 {
+#if defined(ATOMCAM_EMBEDDED)
+    if(photo_requested || photo_saving) return;
+    atomcam_camera_request_fresh_frame();
+    photo_requested = true;
+    photo_requested_at = lv_tick_get();
+#elif defined(ATOMCAM_NO_VIDEO)
+    capture_photo();
+#else
     if(!camera_video_mode || recording_session) {
         capture_photo();
         return;
@@ -308,6 +427,7 @@ static void camera_shutter_short(void)
     recording_started_at = lv_tick_get();
     camera_ui_show_status("", lv_color_hex(0xffffff));
     camera_ui_set_recording(true, 0);
+#endif
 }
 
 static void on_ui_button(void * user_data)
@@ -321,21 +441,49 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
     LV_UNUSED(user_data);
     switch(feature) {
         case MAIN_UI_FEATURE_CAMERA:
+#ifdef ATOMCAM_EMBEDDED
+            if(!camera_timer || !bsp_camera_is_ready()) {
+                status_bar_set_title("Camera | Unavailable");
+                break;
+            }
+#endif
             camera_active = true;
             camera_ui_show();
+#ifdef ATOMCAM_EMBEDDED
+            preview_waiting = true;
+            preview_started_at = lv_tick_get();
+            camera_ui_show_status(photo_saving ? (photo_slow ? "Storage still busy" : "Saving...")
+                                               : "Starting camera...", lv_color_hex(0xffffff));
+#endif
             break;
         case MAIN_UI_FEATURE_GALLERY:
             gallery_ui_show();
             gallery_visible = true;
             break;
         case MAIN_UI_FEATURE_FILES:
+#ifdef ATOMCAM_EMBEDDED
+            if(photo_saving) {
+                status_bar_set_title("Files | Storage busy");
+                break;
+            }
+#endif
             file_browser_visible = true;
             file_browser_ui_show();
             break;
         case MAIN_UI_FEATURE_PLAYER:
+#ifdef ATOMCAM_NO_PLAYER
+            status_bar_set_title("Player | Unavailable");
+#else
             player_open();
+#endif
             break;
         case MAIN_UI_FEATURE_SETTINGS:
+#ifdef ATOMCAM_EMBEDDED
+            if(photo_saving) {
+                status_bar_set_title("Settings | Storage busy");
+                break;
+            }
+#endif
             settings_ui_show();
             settings_visible = true;
             break;
@@ -346,6 +494,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
 {
     LV_UNUSED(user_data);
 
+#ifndef ATOMCAM_EMBEDDED
     /* Consume the release even if a long press already closed the editor. */
     if(key == BSP_KEY_ENTER && !pressed && text_enter_down) {
         text_enter_down = false;
@@ -376,6 +525,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         else if(pressed && !text_enter_down) text_input_ui_navigate(key);
         return;
     }
+#endif
 
     if(file_browser_visible || file_browser_shutter_pending) {
         if(key == BSP_KEY_SHUTTER) {
@@ -418,6 +568,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         return;
     }
 
+#ifndef ATOMCAM_NO_PLAYER
     if(player_visible && !player_list_visible &&
        (key == BSP_KEY_UP || key == BSP_KEY_DOWN || key == BSP_KEY_LEFT || key == BSP_KEY_RIGHT)) {
         if(pressed) {
@@ -451,6 +602,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         }
         return;
     }
+#endif
 
     if(key == BSP_KEY_SHUTTER) {
         if(pressed) {
@@ -502,7 +654,12 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
                 main_ui_activate();
                 break;
             case BSP_KEY_SHUTTER:
+#ifdef ATOMCAM_EMBEDDED
+                /* Its release belongs to Home, not to the newly opened camera. */
+                on_main_ui_feature(MAIN_UI_FEATURE_CAMERA, NULL);
+#else
                 bsp_system_home_back();
+#endif
                 break;
             default:
                 break;
@@ -510,6 +667,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         return;
     }
 
+#ifndef ATOMCAM_NO_PLAYER
     if(player_visible) {
         if(player_list_visible) {
             if((key == BSP_KEY_UP || key == BSP_KEY_DOWN) && player_count) {
@@ -538,6 +696,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         }
         return;
     }
+#endif
 
     if(settings_visible) {
         switch(key) {
@@ -597,6 +756,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         return;
     }
 
+#if !defined(ATOMCAM_EMBEDDED) && !defined(ATOMCAM_NO_VIDEO)
     if(camera_active) {
         switch(key) {
             case BSP_KEY_ENTER:
@@ -611,6 +771,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         }
         return;
     }
+#endif
 }
 
 static bool full_app_running;
@@ -621,15 +782,19 @@ static void app_init_full(int32_t width, int32_t height)
     preview_width = width;
     preview_height = height;
     app_config_init();
+#ifndef ATOMCAM_EMBEDDED
     if(app_config.wifi_enabled)
         wifi_simulator_connect(app_config.wifi_ssid, app_config.wifi_password);
     else wifi_simulator_disconnect();
     text_enter_down = text_enter_consumed = false;
     text_enter_timer = lv_timer_create(text_enter_long_cb, TEXT_ENTER_LONG_MS, NULL);
     if(text_enter_timer) lv_timer_pause(text_enter_timer);
+#endif
 
     bsp_photo_init();
+#ifndef ATOMCAM_EMBEDDED
     bsp_photo_set_callback(on_photo_saved, NULL);
+#endif
 
     bool camera_ok = (bsp_camera_init() == 0);
     if(camera_ok) {
@@ -639,8 +804,10 @@ static void app_init_full(int32_t width, int32_t height)
     }
 
     camera_ui_create(width, height);
+#ifndef ATOMCAM_NO_VIDEO
     camera_video_mode = false;
     recording_session = false;
+#endif
     camera_ui_set_video_mode(false);
     camera_ui_set_recording(false, 0);
     camera_ui_set_button_callback(on_ui_button, NULL);
@@ -649,8 +816,10 @@ static void app_init_full(int32_t width, int32_t height)
 
     gallery_ui_create(width, height);
     file_browser_ui_create(width, height);
+#ifndef ATOMCAM_NO_PLAYER
     player_ui_create(width, height);
     player_timer = lv_timer_create(player_timer_cb, 100, NULL);
+#endif
 
     main_ui_create(width, height, false);
     main_ui_set_callback(on_main_ui_feature, NULL);
@@ -673,28 +842,40 @@ static void app_deinit_full(void)
 {
     full_app_running = false;
     bsp_input_set_callback(NULL, NULL);
+#ifndef ATOMCAM_EMBEDDED
     if(text_enter_timer) { lv_timer_delete(text_enter_timer); text_enter_timer = NULL; }
     if(text_input_ui_is_visible()) text_input_ui_finish(false);
+#endif
+#ifndef ATOMCAM_NO_PLAYER
     if(player_visible) player_exit();
     else bsp_audio_stop();
     if(player_timer) { lv_timer_delete(player_timer); player_timer = NULL; }
+#endif
     if(shutter_timer) {
         lv_timer_delete(shutter_timer);
         shutter_timer = NULL;
     }
     shutter_down = false;
     camera_shutter_pending = false;
+#ifndef ATOMCAM_NO_VIDEO
     if(recording_session) {
         bsp_video_stop();
         recording_session = false;
     }
+#endif
     deinit_camera_display();
     camera_ui_destroy();
     settings_ui_destroy();
     gallery_ui_destroy();
     file_browser_ui_destroy();
+#ifndef ATOMCAM_NO_PLAYER
     player_ui_destroy();
+#endif
     main_ui_destroy();
+#ifdef ATOMCAM_EMBEDDED
+    atomcam_photo_drain();
+    photo_requested = photo_saving = preview_waiting = false;
+#endif
     bsp_camera_deinit();
     bsp_photo_deinit();
 }
@@ -709,7 +890,11 @@ void app_init(int32_t width, int32_t height)
     main_ui_create(width, height, false);
     main_ui_show();
 #else
+#ifdef ATOMCAM_EMBEDDED
+    status_bar_set_display_only(true); /* No RTC, battery or Wi-Fi data. */
+#else
     status_bar_set_display_only(false);
+#endif
     app_init_full(width, height);
 #endif
 }

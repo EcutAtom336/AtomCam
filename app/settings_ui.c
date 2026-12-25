@@ -6,8 +6,12 @@
 #include "status_bar.h"
 #include "setting_item.h"
 #include "bsp_storage.h"
+#ifdef ATOMCAM_EMBEDDED
+#include "storage.h"
+#else
 #include "wifi_simulator.h"
 #include "text_input_ui.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -24,40 +28,59 @@ static const char * const media_storage_labels[] = { "Auto", "External", "Intern
 static char internal_capacity_text[64] = "Total --  Free --";
 static char external_capacity_text[64] = "Total --  Free --";
 
-enum { INTERNAL_CAPACITY_ROW = 5, EXTERNAL_CAPACITY_ROW = 6,
-       WIFI_SWITCH_ROW = 7, WIFI_SSID_ROW = 8, WIFI_PASSWORD_ROW = 9 };
+enum {
+#ifdef ATOMCAM_EMBEDDED
+    INTERNAL_CAPACITY_ROW = 1, EXTERNAL_CAPACITY_ROW = 2,
+#else
+    INTERNAL_CAPACITY_ROW = 5, EXTERNAL_CAPACITY_ROW = 6,
+    WIFI_SWITCH_ROW = 7, WIFI_SSID_ROW = 8, WIFI_PASSWORD_ROW = 9,
+#endif
+};
 
 static settings_row_t settings_rows[] = {
+#ifndef ATOMCAM_EMBEDDED
     { .icon = LV_SYMBOL_IMAGE, .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.brightness, 0, 100, 1, true, 0, "%" } } },
     { .icon = LV_SYMBOL_VOLUME_MAX, .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.volume, 0, 100, 1, true, 0, "%" } } },
+#endif
     { .icon = "Media", .item = { .type = SETTING_ENUM,
       .data.enumeration = { &app_config.media_storage, media_storage_labels,
                             sizeof(media_storage_labels) / sizeof(media_storage_labels[0]) } } },
+#ifndef ATOMCAM_EMBEDDED
     { .icon = "Hour", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.time_hour, 0, 23, 1, true, 2, "" } } },
     { .icon = "M", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.time_minute, 0, 59, 1, true, 2, "" } } },
+#endif
     { .icon = "Internal", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { internal_capacity_text } } },
     { .icon = "External", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { external_capacity_text } } },
+#ifndef ATOMCAM_EMBEDDED
     { .icon = "WiFi", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.wifi_enabled, 0, 1, 1, true, 0, "" } } },
     { .icon = "SSID", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { app_config.wifi_ssid } } },
     { .icon = "Password", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { app_config.wifi_password } } },
+#endif
 };
 #define SETTINGS_COUNT (sizeof(settings_rows) / sizeof(settings_rows[0]))
 
 static lv_obj_t * focused_obj = NULL;
 
 static int32_t scr_width = 320;
+#ifndef ATOMCAM_EMBEDDED
 static int32_t scr_height = 240;
+#endif
 
 static lv_obj_t * prev_scr = NULL;
+#ifdef ATOMCAM_EMBEDDED
+static int media_storage_at_entry;
+static uint32_t format_confirm_token, format_confirm_at, format_observed;
+#define FORMAT_CONFIRM_MS 10000u
+#endif
 
 static lv_obj_t * focusable_objs[SETTINGS_COUNT];
 static lv_timer_t * capacity_timer;
@@ -76,15 +99,21 @@ static void format_capacity(char *out, size_t size, const bsp_storage_capacity_v
     else if(value->status == BSP_STORAGE_CAPACITY_NOT_REQUESTED) snprintf(out, size, "?");
     else if(value->status != BSP_STORAGE_CAPACITY_OK) snprintf(out, size, "N/A");
     else {
-        double amount = (double)value->bytes;
+        uint64_t amount = value->bytes;
+        unsigned remainder = 0;
         const char *units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
         size_t unit = 0;
-        while(amount >= 1024.0 && unit + 1 < sizeof(units) / sizeof(units[0])) {
-            amount /= 1024.0;
+        while(amount >= 1024 && unit + 1 < sizeof(units) / sizeof(units[0])) {
+            remainder = amount % 1024;
+            amount /= 1024;
             ++unit;
         }
-        if(unit == 0) snprintf(out, size, "%.0f%s", amount, units[unit]);
-        else snprintf(out, size, "%.1f%s", amount, units[unit]);
+        if(unit == 0) snprintf(out, size, "%u%s", (unsigned)amount, units[unit]);
+        else {
+            /* Avoid the floating-point printf dependency on MCU builds. */
+            unsigned tenths = (unsigned)amount * 10 + (remainder * 10 + 512) / 1024;
+            snprintf(out, size, "%u.%u%s", tenths / 10, tenths % 10, units[unit]);
+        }
     }
 }
 
@@ -100,6 +129,22 @@ static void update_capacity_text(void)
     format_capacity(free_space, sizeof(free_space), &capacity.external_free,
                     active & BSP_STORAGE_EXTERNAL_FREE);
     snprintf(external_capacity_text, sizeof(external_capacity_text), "Total %s Free %s", total, free_space);
+#ifdef ATOMCAM_EMBEDDED
+    uint32_t token = atomcam_tf_format_snapshot();
+    const char *message = NULL;
+    if(format_confirm_token != token || lv_tick_elaps(format_confirm_at) >= FORMAT_CONFIRM_MS)
+        format_confirm_token = 0;
+    switch(atomcam_tf_format_state(token)) {
+        case ATOMCAM_TF_FORMAT_OFFERED:
+            message = format_confirm_token ? "Erase all TF data? RIGHT: confirm" : "Unsupported FS; F1: format";
+            break;
+        case ATOMCAM_TF_FORMAT_QUEUED:
+        case ATOMCAM_TF_FORMAT_RUNNING: message = "Formatting TF. Do not remove!"; break;
+        case ATOMCAM_TF_FORMAT_FAILED: message = "Format failed; see serial log"; break;
+        default: break;
+    }
+    if(message) snprintf(external_capacity_text, sizeof(external_capacity_text), "%s", message);
+#endif
     refresh_value_labels();
 }
 
@@ -125,6 +170,15 @@ static void capacity_tick(lv_timer_t *timer)
             capacity_discard_inflight = false;
         }
     }
+#ifdef ATOMCAM_EMBEDDED
+    uint32_t token = atomcam_tf_format_snapshot();
+    if(token != format_observed && atomcam_tf_format_state(token) == ATOMCAM_TF_FORMAT_DONE) {
+        capacity.external_free = (bsp_storage_capacity_value_t){0};
+        capacity_queued |= BSP_STORAGE_EXTERNAL_TOTAL;
+        if(capacity_inflight) capacity_discard_inflight = true;
+    }
+    format_observed = token;
+#endif
     if(!capacity_inflight && capacity_queued) {
         unsigned flags = capacity_queued;
         capacity_queued = 0;
@@ -158,6 +212,9 @@ static lv_obj_t * settings_content = NULL;
 static void set_focused(lv_obj_t * obj)
 {
     if(focused_obj == obj) return;
+#ifdef ATOMCAM_EMBEDDED
+    format_confirm_token = 0;
+#endif
     if(focused_obj) update_focus_style(focused_obj, false);
     focused_obj = obj;
     if(focused_obj) {
@@ -208,8 +265,11 @@ static void refresh_value_labels(void)
 {
     char buf[WIFI_PASSWORD_MAX_LEN + 1];
     for(size_t i = 0; i < SETTINGS_COUNT; i++) {
+#ifndef ATOMCAM_EMBEDDED
         if(i == WIFI_SWITCH_ROW) snprintf(buf, sizeof(buf), "%s", app_config.wifi_enabled ? "On" : "Off");
-        else setting_item_format(&settings_rows[i].item, buf, sizeof(buf));
+        else
+#endif
+            setting_item_format(&settings_rows[i].item, buf, sizeof(buf));
         if(settings_rows[i].value_label) lv_label_set_text(settings_rows[i].value_label, buf);
     }
 }
@@ -217,7 +277,9 @@ static void refresh_value_labels(void)
 void settings_ui_create(int32_t width, int32_t height)
 {
     scr_width = width;
+#ifndef ATOMCAM_EMBEDDED
     scr_height = height;
+#endif
 
     settings_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(settings_scr, lv_color_hex(0x1a1a1a), 0);
@@ -269,6 +331,11 @@ void settings_ui_show(void)
 {
     if(!settings_scr) return;
     prev_scr = lv_scr_act();
+#ifdef ATOMCAM_EMBEDDED
+    media_storage_at_entry = app_config.media_storage;
+    format_confirm_token = 0;
+    format_observed = atomcam_tf_format_snapshot();
+#endif
     memset(&capacity, 0, sizeof(capacity));
     capacity_queued = BSP_STORAGE_INTERNAL_TOTAL | BSP_STORAGE_EXTERNAL_TOTAL;
     if(capacity_inflight) capacity_discard_inflight = true;
@@ -298,7 +365,11 @@ void settings_ui_hide(void)
         update_focus_style(focused_obj, false);
         focused_obj = NULL;
     }
-    app_config_save();
+#ifdef ATOMCAM_EMBEDDED
+    format_confirm_token = 0;
+    if(media_storage_at_entry != app_config.media_storage)
+#endif
+        app_config_save();
     if(prev_scr) {
         lv_scr_load(prev_scr);
         prev_scr = NULL;
@@ -322,6 +393,7 @@ void settings_ui_navigate_down(void)
     if(next) set_focused(next);
 }
 
+#ifndef ATOMCAM_EMBEDDED
 static void apply_wifi_state(void)
 {
     if(app_config.wifi_enabled)
@@ -350,6 +422,7 @@ static void wifi_text_changed(const char *text, void *user_data)
     refresh_value_labels();
     main_ui_update_status_bar();
 }
+#endif
 
 static void adjust_value(int delta)
 {
@@ -358,8 +431,11 @@ static void adjust_value(int delta)
         if(settings_rows[i].row == focused_obj) {
             if(setting_item_adjust(&settings_rows[i].item, delta)) {
                 refresh_value_labels();
+#ifndef ATOMCAM_EMBEDDED
                 if(i == WIFI_SWITCH_ROW) apply_wifi_state();
-                else main_ui_update_status_bar();
+                else
+#endif
+                    main_ui_update_status_bar();
             }
             return;
         }
@@ -368,11 +444,27 @@ static void adjust_value(int delta)
 
 void settings_ui_navigate_left(void)
 {
+#ifdef ATOMCAM_EMBEDDED
+    if(format_confirm_token) {
+        format_confirm_token = 0;
+        update_capacity_text();
+        return;
+    }
+#endif
     adjust_value(-1);
 }
 
 void settings_ui_navigate_right(void)
 {
+#ifdef ATOMCAM_EMBEDDED
+    if(format_confirm_token && focused_obj == settings_rows[EXTERNAL_CAPACITY_ROW].row) {
+        if(lv_tick_elaps(format_confirm_at) < FORMAT_CONFIRM_MS)
+            (void)atomcam_tf_format_request(format_confirm_token);
+        format_confirm_token = 0;
+        update_capacity_text();
+        return;
+    }
+#endif
     adjust_value(1);
 }
 
@@ -381,6 +473,7 @@ void settings_ui_activate(void)
     unsigned flags, free_flag;
     bsp_storage_capacity_value_t *free_space;
     if(!focused_obj) return;
+#ifndef ATOMCAM_EMBEDDED
     if(focused_obj == settings_rows[WIFI_SWITCH_ROW].row) {
         adjust_value(1);
         return;
@@ -397,12 +490,25 @@ void settings_ui_activate(void)
                            &settings_rows[WIFI_PASSWORD_ROW]);
         return;
     }
-    if(focused_obj == settings_rows[INTERNAL_CAPACITY_ROW].row && focused_obj) {
+#endif
+    if(focused_obj == settings_rows[INTERNAL_CAPACITY_ROW].row) {
         flags = BSP_STORAGE_INTERNAL_TOTAL | BSP_STORAGE_INTERNAL_FREE;
         free_flag = BSP_STORAGE_INTERNAL_FREE;
         free_space = &capacity.internal_free;
     }
-    else if(focused_obj == settings_rows[EXTERNAL_CAPACITY_ROW].row && focused_obj) {
+    else if(focused_obj == settings_rows[EXTERNAL_CAPACITY_ROW].row) {
+#ifdef ATOMCAM_EMBEDDED
+        uint32_t token = atomcam_tf_format_snapshot();
+        atomcam_tf_format_state_t state = atomcam_tf_format_state(token);
+        if(state == ATOMCAM_TF_FORMAT_OFFERED) {
+            format_confirm_token = token;
+            format_confirm_at = lv_tick_get();
+            update_capacity_text();
+            return;
+        }
+        if(state == ATOMCAM_TF_FORMAT_QUEUED || state == ATOMCAM_TF_FORMAT_RUNNING ||
+           state == ATOMCAM_TF_FORMAT_FAILED) return;
+#endif
         flags = BSP_STORAGE_EXTERNAL_TOTAL | BSP_STORAGE_EXTERNAL_FREE;
         free_flag = BSP_STORAGE_EXTERNAL_FREE;
         free_space = &capacity.external_free;

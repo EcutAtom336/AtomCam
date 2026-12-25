@@ -9,3 +9,4 @@ typedef struct {
 
 /* The final entry is {0xff, 0xff}. */
 extern const sensor_reg_t gc2145_init_regs[];
+extern const sensor_reg_t gc2145_480x320_regs[];

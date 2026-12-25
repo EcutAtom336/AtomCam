@@ -7,12 +7,15 @@
 
 #define ATOMCAM_STORAGE_INTERNAL "0:"
 #define ATOMCAM_STORAGE_EXTERNAL "1:"
+#define ATOMCAM_STORAGE_INTERNAL_DRIVE 0u
+#define ATOMCAM_STORAGE_EXTERNAL_DRIVE 1u
 
 typedef enum {
     ATOMCAM_TF_UNAVAILABLE,
     ATOMCAM_TF_NOT_INSERTED,
     ATOMCAM_TF_MOUNTED,
     ATOMCAM_TF_MOUNT_FAILED,
+    ATOMCAM_TF_NEEDS_FORMAT,
     ATOMCAM_TF_DETECT_UNSTABLE,
 } atomcam_tf_boot_status_t;
 
@@ -24,8 +27,37 @@ typedef struct {
 /* Probe/mount both volumes, then start the TF hotplug monitor. No media writes. */
 atomcam_storage_boot_result_t atomcam_storage_boot(void);
 
-/* Hold this non-recursive lock around FatFs calls on either volume (AP tasks
- * only, not ISRs or UI callbacks). Release it only after successful acquire.
+typedef enum {
+    ATOMCAM_TF_FORMAT_IDLE, ATOMCAM_TF_FORMAT_OFFERED, ATOMCAM_TF_FORMAT_QUEUED,
+    ATOMCAM_TF_FORMAT_RUNNING, ATOMCAM_TF_FORMAT_DONE, ATOMCAM_TF_FORMAT_FAILED,
+} atomcam_tf_format_state_t;
+
+/* Compare the full token when confirming, not just its display state. */
+uint32_t atomcam_tf_format_snapshot(void);
+static inline atomcam_tf_format_state_t atomcam_tf_format_state(uint32_t token)
+{
+    return (atomcam_tf_format_state_t)(token & 7u);
+}
+/* Destructive: call only after explicit on-device confirmation. Nonblocking. */
+bool atomcam_tf_format_request(uint32_t token);
+
+/* Hold this non-recursive lock around FatFs calls on either volume (AP task
+ * context only; may block). Release it only after successful acquire.
  * A TF removal invalidates open handles; reopen files after reinsertion. */
 bool atomcam_storage_acquire(void);
+bool atomcam_storage_try_acquire(void);
+/* Arm a cooperative I/O deadline while holding the lock; release clears it.
+ * An already-running sector transfer finishes or hits its driver timeout. */
+void atomcam_storage_limit_io(uint32_t started_ms, uint32_t budget_ms);
 void atomcam_storage_release(void);
+
+typedef enum {
+    ATOMCAM_VOLUME_ERROR,
+    ATOMCAM_VOLUME_ABSENT, /* TF not inserted or removal detected */
+    ATOMCAM_VOLUME_MOUNTED,
+} atomcam_storage_volume_status_t;
+
+/* Call while holding the storage lock, using an ATOMCAM_STORAGE_*_DRIVE ID.
+ * If fs is non-NULL, sets *fs to the mounted FatFs object (read-only), or
+ * NULL if not mounted. Only use it while holding the lock. Never mounts. */
+atomcam_storage_volume_status_t atomcam_storage_volume(unsigned drive, const FATFS **fs);

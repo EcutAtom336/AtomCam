@@ -1,7 +1,14 @@
 #pragma once
 
 #include <common/bk_err.h>
+#include <stdbool.h>
 
-/* AP boot only: probe the board's GC2145 and load its DVP sensor registers.
- * Leaves the sensor clocked on success; does not start DVP capture. */
+#define ATOMCAM_GC2145_WIDTH  480u
+#define ATOMCAM_GC2145_HEIGHT 320u
+
+/* Probe and configure the GC2145 for 480x320 YUYV, with active-high syncs.
+ * Leaves the sensor clocked and keeps exclusive ownership of I2C1 until
+ * shutdown. Repeated calls are harmless.
+ * Only the AP camera owner (or the earlier boot probe) may call these APIs. */
 bk_err_t atomcam_gc2145_boot(void);
+void atomcam_gc2145_shutdown(void);

@@ -38,6 +38,11 @@ void bsp_camera_free(bsp_camera_frame_t * frame);
 /* Stop streaming; a subsequent capture starts it again. */
 void bsp_camera_stop(void);
 
+#ifdef ATOMCAM_EMBEDDED
+/* Discard preview data queued before the shutter press. */
+void atomcam_camera_request_fresh_frame(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

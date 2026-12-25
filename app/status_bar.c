@@ -1,5 +1,5 @@
 #include "status_bar.h"
-#ifndef ATOMCAM_LCD_ONLY
+#if !defined(ATOMCAM_LCD_ONLY) && !defined(ATOMCAM_EMBEDDED)
 #include "app_config.h"
 #include "wifi_simulator.h"
 #endif
@@ -16,7 +16,7 @@ void status_bar_set_display_only(bool enabled)
     display_only = enabled;
 }
 
-#ifndef ATOMCAM_LCD_ONLY
+#if !defined(ATOMCAM_LCD_ONLY) && !defined(ATOMCAM_EMBEDDED)
 static const char * battery_icon(int level)
 {
     if(level >= 80) return LV_SYMBOL_BATTERY_FULL;
@@ -29,7 +29,7 @@ static const char * battery_icon(int level)
 
 void status_bar_update(void)
 {
-#ifndef ATOMCAM_LCD_ONLY
+#if !defined(ATOMCAM_LCD_ONLY) && !defined(ATOMCAM_EMBEDDED)
     if(display_only || !time_label || !battery_label) return;
     char buf[64];
     lv_snprintf(buf, sizeof(buf), "%02d:%02d",

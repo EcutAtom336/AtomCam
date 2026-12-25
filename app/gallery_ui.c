@@ -1,46 +1,59 @@
 #include <lvgl.h>
-#include "src/draw/lv_image_decoder_private.h"
 #include "gallery_ui.h"
 #include "photo_viewer_ui.h"
 #include "nav_util.h"
 #include "status_bar.h"
 #include "bsp_storage.h"
+#ifdef ATOMCAM_EMBEDDED
+#include "gallery_media.h"
+#else
+#include "src/draw/lv_image_decoder_private.h"
 #include "thumbnail_geometry.h"
+#endif
 
-#define MAX_PHOTOS BSP_STORAGE_MAX_PHOTOS
 #define COLS 4
 #define MARGIN 8
 #define COL_PAD 6
 #define ROW_PAD 6
+#ifdef ATOMCAM_EMBEDDED
+#define PAGE_SIZE (COLS * 2)
+#else
+#define PAGE_SIZE BSP_STORAGE_MAX_PHOTOS
+#endif
 
 static int32_t scr_width = 320;
 static int32_t scr_height = 240;
-
-static lv_obj_t * gallery_scr = NULL;
-static lv_obj_t * grid_cont = NULL;
-static lv_obj_t * empty_label = NULL;
-
-static lv_obj_t * focused_obj = NULL;
-static lv_obj_t * prev_scr = NULL;
-
-static lv_obj_t * thumbnails[MAX_PHOTOS];
-static lv_draw_buf_t * thumb_bufs[MAX_PHOTOS];
-static char photo_files[MAX_PHOTOS][BSP_STORAGE_PHOTO_PATH_SIZE];
-static int photo_count = 0;
-
-static int fs_index = 0;
+static lv_obj_t * gallery_scr;
+static lv_obj_t * grid_cont;
+static lv_obj_t * prev_scr;
+static lv_obj_t * thumbnails[PAGE_SIZE];
+static int page_first;
+static int photo_count;
+static int focused_index = -1;
+static int fs_index;
+#ifdef ATOMCAM_EMBEDDED
+static lv_image_dsc_t * thumb_bufs[PAGE_SIZE];
+static gallery_media_path_t * photo_files;
+static lv_timer_t * media_timer;
+static bool scanning;
+static bool media_pending;
+static int next_thumb;
+static int scan_focus;
+static void media_tick(lv_timer_t * timer);
+#else
+static lv_draw_buf_t * thumb_bufs[PAGE_SIZE];
+static char photo_files[BSP_STORAGE_MAX_PHOTOS][BSP_STORAGE_PHOTO_PATH_SIZE];
+#endif
 
 static void on_thumbnail_clicked(lv_event_t * e);
 
 static int get_thumb_w(void)
 {
-    int avail = scr_width - MARGIN * 2 - COL_PAD * (COLS - 1);
-    return avail / COLS;
-}
-
-static int get_thumb_h(void)
-{
-    return get_thumb_w() * 3 / 4;
+    int width = (scr_width - MARGIN * 2 - COL_PAD * (COLS - 1)) / COLS;
+#ifdef ATOMCAM_EMBEDDED
+    if(width > 80) width = 80;
+#endif
+    return width < 2 ? 2 : width;
 }
 
 static void update_focus_style(lv_obj_t * obj, bool focused)
@@ -54,17 +67,7 @@ static void update_focus_style(lv_obj_t * obj, bool focused)
     }
 }
 
-static void set_focused(lv_obj_t * obj)
-{
-    if(focused_obj == obj) return;
-    if(focused_obj) update_focus_style(focused_obj, false);
-    focused_obj = obj;
-    if(focused_obj) {
-        update_focus_style(focused_obj, true);
-        lv_obj_scroll_to_view(focused_obj, LV_ANIM_ON);
-    }
-}
-
+#ifndef ATOMCAM_EMBEDDED
 static lv_draw_buf_t * load_image_scaled(const char * filepath, int target_w, int target_h)
 {
     lv_image_decoder_dsc_t dsc;
@@ -150,73 +153,235 @@ static lv_draw_buf_t * load_image_scaled(const char * filepath, int target_w, in
     return buf;
 }
 
-static void free_thumb_bufs(void)
+#endif
+
+static void show_grid_message(const char * text)
 {
-    for(int i = 0; i < MAX_PHOTOS; i++) {
+    lv_obj_t * label = lv_label_create(grid_cont);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(0x888888), 0);
+#if LV_FONT_MONTSERRAT_20
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_20, 0);
+#endif
+    lv_obj_center(label);
+}
+
+static void update_title(void)
+{
+#ifdef ATOMCAM_EMBEDDED
+    if(photo_count > PAGE_SIZE) {
+        char title[32];
+        lv_snprintf(title, sizeof(title), "Gallery %d/%d", page_first / PAGE_SIZE + 1,
+                    (photo_count + PAGE_SIZE - 1) / PAGE_SIZE);
+        status_bar_set_title(title);
+        return;
+    }
+#endif
+    status_bar_set_title("Gallery");
+}
+
+static void clear_page(void)
+{
+#ifdef ATOMCAM_EMBEDDED
+    gallery_media_cancel(GALLERY_MEDIA_THUMBNAIL);
+    if(!scanning) media_pending = false;
+    next_thumb = 0;
+#endif
+    focused_index = -1;
+    lv_obj_clean(grid_cont);
+    lv_obj_scroll_to_y(grid_cont, 0, LV_ANIM_OFF);
+    for(int i = 0; i < PAGE_SIZE; i++) {
+        thumbnails[i] = NULL;
+#ifdef ATOMCAM_EMBEDDED
+        gallery_media_free_image(thumb_bufs[i]);
+#else
         if(thumb_bufs[i]) {
+            lv_image_cache_drop(thumb_bufs[i]);
             lv_draw_buf_destroy(thumb_bufs[i]);
-            thumb_bufs[i] = NULL;
         }
+#endif
+        thumb_bufs[i] = NULL;
     }
 }
 
-static lv_obj_t * create_thumbnail(int idx, int tw, int th)
+static void create_thumbnail(int slot, int tw, int th)
 {
-    bool video = bsp_storage_is_video(photo_files[idx]);
-    thumb_bufs[idx] = video ? NULL : load_image_scaled(photo_files[idx], tw, th);
-
+    int index = page_first + slot;
+    bool video = bsp_storage_is_video(photo_files[index]);
     lv_obj_t * thumb;
-    if(thumb_bufs[idx]) {
-        thumb = lv_canvas_create(grid_cont);
+#ifndef ATOMCAM_EMBEDDED
+    thumb_bufs[slot] = video ? NULL : load_image_scaled(photo_files[index], tw, th);
+    if(thumb_bufs[slot]) {
+        thumb = lv_image_create(grid_cont);
         lv_obj_remove_style_all(thumb);
-        lv_canvas_set_buffer(thumb, thumb_bufs[idx]->data, thumb_bufs[idx]->header.w,
-                             thumb_bufs[idx]->header.h, LV_COLOR_FORMAT_RGB565);
-    } else {
+        lv_image_set_src(thumb, thumb_bufs[slot]);
+    } else
+#endif
+    {
         thumb = lv_obj_create(grid_cont);
         lv_obj_set_style_bg_color(thumb, lv_color_hex(0x333333), 0);
         lv_obj_set_style_bg_opa(thumb, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(thumb, 0, 0);
+        lv_obj_set_style_pad_all(thumb, 0, 0);
+        const char * label_text = video ? LV_SYMBOL_PLAY " VIDEO" : NULL;
+#ifdef ATOMCAM_EMBEDDED
+        if(!label_text) label_text = "Photo";
+#endif
+        if(label_text) {
+            lv_obj_t * label = lv_label_create(thumb);
+            lv_label_set_text(label, label_text);
+            lv_obj_set_style_text_color(label, lv_color_hex(0xffffff), 0);
+            lv_obj_center(label);
+        }
     }
     lv_obj_set_size(thumb, tw, th);
-    if(video) {
-        lv_obj_t * label = lv_label_create(thumb);
-        lv_label_set_text(label, LV_SYMBOL_PLAY " VIDEO");
-        lv_obj_set_style_text_color(label, lv_color_hex(0xffffff), 0);
-        lv_obj_center(label);
-    }
     lv_obj_set_style_radius(thumb, 4, 0);
     lv_obj_set_style_clip_corner(thumb, true, 0);
+    lv_obj_remove_flag(thumb, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
-
     lv_obj_add_event_cb(thumb, on_thumbnail_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_user_data(thumb, (void *)(intptr_t)idx);
-    return thumb;
+    lv_obj_set_user_data(thumb, (void *)(intptr_t)index);
+    thumbnails[slot] = thumb;
+}
+
+static void build_page(int first)
+{
+    clear_page();
+    page_first = first;
+    int tw = get_thumb_w();
+    for(int i = 0; i < PAGE_SIZE && first + i < photo_count; i++)
+        create_thumbnail(i, tw, tw * 3 / 4);
+    update_title();
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer) lv_timer_resume(media_timer);
+#endif
+}
+
+static void focus_photo(int index)
+{
+    if(index < 0 || index >= photo_count || index == focused_index) return;
+    if(index < page_first || index >= page_first + PAGE_SIZE) build_page(index / PAGE_SIZE * PAGE_SIZE);
+    if(focused_index >= 0) update_focus_style(thumbnails[focused_index - page_first], false);
+    focused_index = index;
+    lv_obj_t * thumb = thumbnails[index - page_first];
+    update_focus_style(thumb, true);
+    lv_obj_scroll_to_view(thumb, LV_ANIM_ON);
+}
+
+static void open_photo(int index)
+{
+    fs_index = index;
+#ifdef ATOMCAM_EMBEDDED
+    gallery_media_cancel(GALLERY_MEDIA_THUMBNAIL);
+    media_pending = false;
+    if(media_timer) lv_timer_pause(media_timer);
+#endif
+    status_bar_set_visible(false);
+    lv_obj_add_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
+    photo_viewer_ui_show(photo_files[index], index, photo_count);
 }
 
 static void on_thumbnail_clicked(lv_event_t * e)
 {
-    lv_obj_t * obj = lv_event_get_target(e);
-    int index = (int)(intptr_t)lv_obj_get_user_data(obj);
-    if(index >= 0 && index < photo_count) {
-        fs_index = index;
-        status_bar_set_visible(false);
-        lv_obj_add_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
-        photo_viewer_ui_show(photo_files[index], index, photo_count);
-    }
+    int index = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+    if(index >= 0 && index < photo_count) open_photo(index);
 }
 
-static void scan_photos(void)
+static void reset_gallery(void)
 {
-    int count = bsp_storage_list_photos(photo_files, MAX_PHOTOS);
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer) lv_timer_pause(media_timer);
+    gallery_media_cancel(GALLERY_MEDIA_LIST);
+    scanning = false;
+    gallery_media_free_paths(photo_files);
+    photo_files = NULL;
+#endif
+    clear_page();
+    page_first = 0;
+    photo_count = 0;
+}
+
+static void finish_scan(int count, int index)
+{
     photo_count = count < 0 ? 0 : count;
-}
-
-static void clear_thumbnails(void)
-{
-    for(int i = 0; i < MAX_PHOTOS; i++) {
-        thumbnails[i] = NULL;
+    update_title();
+    if(photo_count > 0) {
+        if(index >= photo_count) index = photo_count - 1;
+        build_page(index / PAGE_SIZE * PAGE_SIZE);
+        focus_photo(index);
+    } else {
+        lv_obj_clean(grid_cont);
+#ifdef ATOMCAM_EMBEDDED
+        show_grid_message(count < 0 ? "Cannot read storage" : "No photos");
+#else
+        show_grid_message("No photos");
+#endif
     }
 }
+
+static void scan_photos(int index)
+{
+    reset_gallery();
+#ifdef ATOMCAM_EMBEDDED
+    if(!media_timer) {
+        finish_scan(-1, index);
+        return;
+    }
+    scanning = true;
+    scan_focus = index;
+    show_grid_message("Loading gallery...");
+    lv_timer_resume(media_timer);
+    lv_timer_ready(media_timer);
+#else
+    finish_scan(bsp_storage_list_photos(photo_files, BSP_STORAGE_MAX_PHOTOS), index);
+#endif
+}
+
+#ifdef ATOMCAM_EMBEDDED
+static void media_tick(lv_timer_t * timer)
+{
+    gallery_media_result_t result;
+    if(scanning) {
+        if(!media_pending) {
+            int state = gallery_media_start(GALLERY_MEDIA_LIST, NULL, 0, 0);
+            if(state == 0) return;
+            if(state < 0) result = (gallery_media_result_t){-1, NULL};
+            else { media_pending = true; return; }
+        } else if(!gallery_media_poll(GALLERY_MEDIA_LIST, &result)) return;
+        scanning = false;
+        media_pending = false;
+        photo_files = result.data;
+        if(result.status <= 0) lv_timer_pause(timer);
+        finish_scan(result.status, scan_focus);
+        return;
+    }
+
+    if(media_pending) {
+        if(!gallery_media_poll(GALLERY_MEDIA_THUMBNAIL, &result)) return;
+        media_pending = false;
+        if(result.data) {
+            thumb_bufs[next_thumb] = result.data;
+            lv_obj_t * thumb = thumbnails[next_thumb];
+            lv_obj_clean(thumb);
+            lv_obj_t * img = lv_image_create(thumb);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_image_set_src(img, result.data);
+            lv_obj_center(img);
+        }
+        next_thumb++;
+    }
+    while(next_thumb < PAGE_SIZE && page_first + next_thumb < photo_count) {
+        const char * path = photo_files[page_first + next_thumb];
+        if(!bsp_storage_is_video(path)) {
+            int tw = get_thumb_w();
+            int state = gallery_media_start(GALLERY_MEDIA_THUMBNAIL, path, tw, tw * 3 / 4);
+            if(state >= 0) { media_pending = state > 0; return; }
+        }
+        next_thumb++;
+    }
+    lv_timer_pause(timer);
+}
+#endif
 
 int gallery_ui_get_photo_count(void)
 {
@@ -232,22 +397,21 @@ const char * gallery_ui_get_photo_path(int index)
 static void on_photo_viewer_close(bool deleted, void * user_data)
 {
     LV_UNUSED(user_data);
-    if(deleted) gallery_ui_refresh();
     status_bar_set_visible(true);
-    status_bar_set_title("Gallery");
     status_bar_update();
     lv_obj_remove_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
-    if(photo_count > 0) {
-        if(fs_index >= photo_count) fs_index = photo_count - 1;
-        set_focused(thumbnails[fs_index]);
-    }
+    if(deleted) scan_photos(fs_index);
+    else if(photo_count > 0) focus_photo(fs_index);
+    update_title();
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer && (scanning || photo_count > 0)) lv_timer_resume(media_timer);
+#endif
 }
 
 void gallery_ui_create(int32_t width, int32_t height)
 {
     scr_width = width;
     scr_height = height;
-
     gallery_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(gallery_scr, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_bg_opa(gallery_scr, LV_OPA_COVER, 0);
@@ -268,247 +432,126 @@ void gallery_ui_create(int32_t width, int32_t height)
     lv_obj_set_style_pad_row(grid_cont, ROW_PAD, 0);
     lv_obj_set_scroll_dir(grid_cont, LV_DIR_VER);
     lv_obj_set_scroll_snap_y(grid_cont, LV_SCROLL_SNAP_NONE);
+    lv_obj_add_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
 
-    clear_thumbnails();
+#ifdef ATOMCAM_EMBEDDED
+    media_timer = lv_timer_create(media_tick, 30, NULL);
+    if(media_timer) lv_timer_pause(media_timer);
+#endif
     photo_viewer_ui_create(width, height, gallery_scr);
     photo_viewer_ui_set_close_callback(on_photo_viewer_close, NULL);
-
-    lv_obj_add_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
 }
 
 void gallery_ui_destroy(void)
 {
+    if(!gallery_scr) return;
     photo_viewer_ui_destroy();
-    free_thumb_bufs();
-    gallery_scr = NULL;
-    grid_cont = NULL;
-    empty_label = NULL;
-    focused_obj = NULL;
-    clear_thumbnails();
-    photo_count = 0;
+    reset_gallery();
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer) { lv_timer_delete(media_timer); media_timer = NULL; }
+#endif
+    if(prev_scr && lv_screen_active() == gallery_scr && lv_obj_is_valid(prev_scr)) lv_screen_load(prev_scr);
+    lv_obj_delete(gallery_scr);
+    gallery_scr = grid_cont = prev_scr = NULL;
 }
 
 void gallery_ui_show(void)
 {
-    if(!gallery_scr) return;
-    prev_scr = lv_scr_act();
-
-    lv_obj_clean(grid_cont);
-    clear_thumbnails();
-    free_thumb_bufs();
-    empty_label = NULL;
-
-    scan_photos();
-
-    int tw = get_thumb_w();
-    int th = get_thumb_h();
-
-    for(int i = 0; i < photo_count; i++) {
-        thumbnails[i] = create_thumbnail(i, tw, th);
-    }
-
-    if(photo_count == 0) {
-        empty_label = lv_label_create(grid_cont);
-        lv_label_set_text(empty_label, "No photos");
-        lv_obj_set_style_text_color(empty_label, lv_color_hex(0x888888), 0);
-        lv_obj_set_style_text_font(empty_label, &lv_font_montserrat_20, 0);
-        lv_obj_center(empty_label);
-    }
-
+    if(!gallery_scr || gallery_ui_is_visible()) return;
+    prev_scr = lv_screen_active();
     status_bar_create(gallery_scr, scr_width);
     status_bar_set_visible(true);
-    status_bar_set_title("Gallery");
     status_bar_update();
-    lv_scr_load(gallery_scr);
-
-    lv_obj_clear_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
-
-    if(photo_count > 0) {
-        set_focused(thumbnails[0]);
-    }
+    lv_screen_load(gallery_scr);
+    lv_obj_remove_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
+    fs_index = 0;
+    scan_photos(0);
 }
 
 void gallery_ui_hide(void)
 {
-    photo_viewer_ui_hide();
-    if(focused_obj) {
-        update_focus_style(focused_obj, false);
-        focused_obj = NULL;
-    }
-    lv_obj_clean(grid_cont);
-    empty_label = NULL;
-    clear_thumbnails();
-    free_thumb_bufs();
+    if(!gallery_ui_is_visible()) return;
+    if(photo_viewer_ui_is_active()) photo_viewer_ui_hide();
+    reset_gallery();
     if(prev_scr) {
-        lv_scr_load(prev_scr);
+        lv_screen_load(prev_scr);
         prev_scr = NULL;
     }
 }
 
 bool gallery_ui_is_visible(void)
 {
-    return gallery_scr && lv_scr_act() == gallery_scr;
+    return gallery_scr && lv_screen_active() == gallery_scr;
 }
 
-static lv_obj_t * find_nearest_in_grid(nav_dir_t dir)
+static void navigate_gallery(nav_dir_t dir)
 {
-    int focused_idx = -1;
-    for(int i = 0; i < photo_count; i++) {
-        if(thumbnails[i] == focused_obj) {
-            focused_idx = i;
+    if(focused_index < 0) {
+        if(dir == NAV_DIR_UP || dir == NAV_DIR_DOWN) focus_photo(0);
+        return;
+    }
+    int col = focused_index % COLS;
+    switch(dir) {
+        case NAV_DIR_UP: focus_photo(focused_index - COLS); break;
+        case NAV_DIR_DOWN: {
+            int next_row = focused_index - col + COLS;
+#ifdef ATOMCAM_EMBEDDED
+            /* Reach a partially filled final row even from a missing column. */
+            if(next_row < photo_count && next_row + col >= photo_count) col = photo_count - next_row - 1;
+#endif
+            focus_photo(next_row + col);
             break;
         }
+        case NAV_DIR_LEFT: if(col > 0) focus_photo(focused_index - 1); break;
+        case NAV_DIR_RIGHT: if(col < COLS - 1) focus_photo(focused_index + 1); break;
     }
-    if(focused_idx < 0) return NULL;
+}
 
-    int cur_row = focused_idx / COLS;
-    int cur_col = focused_idx % COLS;
-    int target_idx = -1;
-
-    switch(dir) {
-        case NAV_DIR_UP:
-            if(cur_row > 0) target_idx = (cur_row - 1) * COLS + cur_col;
-            break;
-        case NAV_DIR_DOWN:
-            target_idx = (cur_row + 1) * COLS + cur_col;
-            break;
-        case NAV_DIR_LEFT:
-            if(cur_col > 0) target_idx = cur_row * COLS + (cur_col - 1);
-            break;
-        case NAV_DIR_RIGHT:
-            if(cur_col < COLS - 1) target_idx = cur_row * COLS + (cur_col + 1);
-            break;
-    }
-
-    if(target_idx < 0 || target_idx >= photo_count) return NULL;
-    return thumbnails[target_idx];
+static void navigate_viewer(int delta)
+{
+    if(photo_viewer_ui_dialog_is_active() || photo_count <= 1) return;
+    fs_index = (fs_index + delta + photo_count) % photo_count;
+    photo_viewer_ui_show(photo_files[fs_index], fs_index, photo_count);
 }
 
 void gallery_ui_navigate_up(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        if(photo_viewer_ui_dialog_is_active()) return;
-        int new_idx = fs_index - 1;
-        if(new_idx < 0) new_idx = photo_count - 1;
-        if(new_idx == fs_index) return;
-        fs_index = new_idx;
-        photo_viewer_ui_show(photo_files[fs_index], fs_index, photo_count);
-        return;
-    }
-    if(!focused_obj) {
-        if(photo_count > 0) set_focused(thumbnails[0]);
-        return;
-    }
-
-    lv_obj_t * next = find_nearest_in_grid(NAV_DIR_UP);
-    if(next) set_focused(next);
+    if(photo_viewer_ui_is_active()) navigate_viewer(-1);
+    else navigate_gallery(NAV_DIR_UP);
 }
 
 void gallery_ui_navigate_down(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        if(photo_viewer_ui_dialog_is_active()) return;
-        int new_idx = fs_index + 1;
-        if(new_idx >= photo_count) new_idx = 0;
-        if(new_idx == fs_index) return;
-        fs_index = new_idx;
-        photo_viewer_ui_show(photo_files[fs_index], fs_index, photo_count);
-        return;
-    }
-    if(!focused_obj) {
-        if(photo_count > 0) set_focused(thumbnails[0]);
-        return;
-    }
-
-    lv_obj_t * next = find_nearest_in_grid(NAV_DIR_DOWN);
-    if(next) set_focused(next);
+    if(photo_viewer_ui_is_active()) navigate_viewer(1);
+    else navigate_gallery(NAV_DIR_DOWN);
 }
 
 void gallery_ui_navigate_left(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        photo_viewer_ui_navigate_left();
-        return;
-    }
-    if(!focused_obj) return;
-    lv_obj_t * next = find_nearest_in_grid(NAV_DIR_LEFT);
-    if(next) set_focused(next);
+    if(photo_viewer_ui_is_active()) photo_viewer_ui_navigate_left();
+    else navigate_gallery(NAV_DIR_LEFT);
 }
 
 void gallery_ui_navigate_right(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        photo_viewer_ui_navigate_right();
-        return;
-    }
-    if(!focused_obj) return;
-
-    lv_obj_t * next = find_nearest_in_grid(NAV_DIR_RIGHT);
-    if(next) set_focused(next);
+    if(photo_viewer_ui_is_active()) photo_viewer_ui_navigate_right();
+    else navigate_gallery(NAV_DIR_RIGHT);
 }
 
 void gallery_ui_activate(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        if(photo_viewer_ui_dialog_is_active()) {
-            photo_viewer_ui_activate();
-            return;
-        }
-        photo_viewer_ui_activate();
-        return;
-    }
-    if(!focused_obj) return;
-    for(int i = 0; i < photo_count; i++) {
-        if(thumbnails[i] == focused_obj) {
-            fs_index = i;
-            status_bar_set_visible(false);
-            lv_obj_add_flag(grid_cont, LV_OBJ_FLAG_HIDDEN);
-            photo_viewer_ui_show(photo_files[i], i, photo_count);
-            return;
-        }
-    }
+    if(photo_viewer_ui_is_active()) photo_viewer_ui_activate();
+    else if(focused_index >= 0) open_photo(focused_index);
 }
 
 void gallery_ui_back(void)
 {
-    if(photo_viewer_ui_is_active()) {
-        photo_viewer_ui_back();
-        return;
-    }
-    gallery_ui_hide();
+    if(photo_viewer_ui_is_active()) photo_viewer_ui_back();
+    else gallery_ui_hide();
 }
 
 void gallery_ui_refresh(void)
 {
-    if(!gallery_scr || lv_scr_act() != gallery_scr) return;
-    focused_obj = NULL;
-    lv_obj_clean(grid_cont);
-    clear_thumbnails();
-    free_thumb_bufs();
-    empty_label = NULL;
-
-    photo_viewer_ui_destroy();
-    photo_viewer_ui_create(scr_width, scr_height, gallery_scr);
-    photo_viewer_ui_set_close_callback(on_photo_viewer_close, NULL);
-
-    scan_photos();
-
-    int tw = get_thumb_w();
-    int th = get_thumb_h();
-
-    for(int i = 0; i < photo_count; i++) {
-        thumbnails[i] = create_thumbnail(i, tw, th);
-    }
-
-    if(photo_count == 0) {
-        empty_label = lv_label_create(grid_cont);
-        lv_label_set_text(empty_label, "No photos");
-        lv_obj_set_style_text_color(empty_label, lv_color_hex(0x888888), 0);
-        lv_obj_set_style_text_font(empty_label, &lv_font_montserrat_20, 0);
-        lv_obj_center(empty_label);
-    }
-
-    if(photo_count > 0) {
-        set_focused(thumbnails[0]);
-    }
+    if(!gallery_ui_is_visible() || photo_viewer_ui_is_active()) return;
+    scan_photos(0);
 }

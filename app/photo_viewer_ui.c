@@ -1,9 +1,15 @@
 #include <lvgl.h>
-#include "src/draw/lv_image_decoder_private.h"
 #include "photo_viewer_ui.h"
 #include "bsp_storage.h"
+#ifdef ATOMCAM_EMBEDDED
+#include "gallery_media.h"
+#else
+#include "src/draw/lv_image_decoder_private.h"
+#endif
+#ifndef ATOMCAM_NO_VIDEO
 #include "bsp_video_player.h"
 #include "video_status_format.h"
+#endif
 
 static int32_t scr_w = 320;
 static int32_t scr_h = 240;
@@ -12,7 +18,17 @@ static lv_obj_t * scr_parent = NULL;
 static lv_obj_t * fs_cont = NULL;
 static lv_obj_t * fs_img = NULL;
 static lv_obj_t * fs_label = NULL;
+static lv_obj_t * fs_message = NULL;
+#ifdef ATOMCAM_EMBEDDED
+static lv_image_dsc_t * photo_image;
+static lv_timer_t * media_timer;
+static bool media_pending;
+static gallery_media_op_t media_op;
+static void media_tick(lv_timer_t * timer);
+#endif
+#if !defined(ATOMCAM_EMBEDDED) || !defined(ATOMCAM_NO_VIDEO)
 static lv_draw_buf_t * fs_buf = NULL;
+#endif
 
 static lv_obj_t * dialog_cont = NULL;
 static lv_obj_t * dialog_label = NULL;
@@ -23,6 +39,7 @@ static int total_count = 0;
 static char current_filepath[BSP_STORAGE_PHOTO_PATH_SIZE];
 static bool was_deleted = false;
 static bool is_video = false;
+#ifndef ATOMCAM_NO_VIDEO
 static bool video_paused = false;
 static bsp_video_player * video_player = NULL;
 static lv_timer_t * video_timer = NULL;
@@ -71,6 +88,7 @@ static void video_tick(lv_timer_t * timer)
     }
     if(result != BSP_VIDEO_PLAYER_ERROR) update_video_status();
 }
+#endif
 
 static photo_viewer_ui_close_cb_t close_cb = NULL;
 static void * close_cb_user_data = NULL;
@@ -79,6 +97,7 @@ static void dialog_close(void);
 static void show_delete_dialog(void);
 static void on_fullscreen_clicked(lv_event_t * e);
 
+#ifndef ATOMCAM_EMBEDDED
 static lv_draw_buf_t * load_image_scaled(const char * filepath, int target_w, int target_h)
 {
     lv_image_decoder_dsc_t dsc;
@@ -172,21 +191,88 @@ static lv_draw_buf_t * load_image_scaled(const char * filepath, int target_w, in
     return buf;
 }
 
-static void load_image(const char * filepath)
+#endif
+
+static void clear_media(void)
 {
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer) lv_timer_pause(media_timer);
+    if(media_pending) gallery_media_cancel(media_op);
+    media_pending = false;
+#endif
+#ifndef ATOMCAM_NO_VIDEO
+    video_stop();
+#endif
     if(fs_img) { lv_obj_delete(fs_img); fs_img = NULL; }
     if(fs_label) { lv_obj_delete(fs_label); fs_label = NULL; }
-    if(fs_buf) { lv_draw_buf_destroy(fs_buf); fs_buf = NULL; }
-
-    fs_img = lv_image_create(fs_cont);
-    lv_obj_set_style_radius(fs_img, 0, 0);
-    lv_obj_set_style_border_width(fs_img, 0, 0);
-
-    fs_buf = load_image_scaled(filepath, scr_w, scr_h);
-    if(fs_buf) lv_image_set_src(fs_img, fs_buf);
-    lv_obj_center(fs_img);
-
+    if(fs_message) { lv_obj_delete(fs_message); fs_message = NULL; }
+#ifdef ATOMCAM_EMBEDDED
+    gallery_media_free_image(photo_image);
+    photo_image = NULL;
+#endif
+#if !defined(ATOMCAM_EMBEDDED) || !defined(ATOMCAM_NO_VIDEO)
+    if(fs_buf) {
+        lv_image_cache_drop(fs_buf);
+        lv_draw_buf_destroy(fs_buf);
+        fs_buf = NULL;
+    }
+#endif
 }
+
+static void show_image(const void * image)
+{
+    fs_img = lv_image_create(fs_cont);
+    lv_image_set_src(fs_img, image);
+    lv_obj_center(fs_img);
+}
+
+static void show_message(const char * text)
+{
+    if(!fs_message) fs_message = lv_label_create(fs_cont);
+    lv_label_set_text(fs_message, text);
+    lv_obj_set_style_text_color(fs_message, lv_color_hex(0xffffff), 0);
+    lv_obj_center(fs_message);
+}
+
+#ifdef ATOMCAM_EMBEDDED
+static void queue_media(gallery_media_op_t op)
+{
+    if(media_pending) gallery_media_cancel(media_op);
+    media_pending = false;
+    media_op = op;
+    lv_timer_resume(media_timer);
+    lv_timer_ready(media_timer);
+}
+
+static void media_tick(lv_timer_t * timer)
+{
+    gallery_media_result_t result;
+    if(!media_pending) {
+        int state = gallery_media_start(media_op, current_filepath, scr_w, scr_h);
+        if(state == 0) return;
+        if(state > 0) { media_pending = true; return; }
+        result = (gallery_media_result_t){-1, NULL};
+    } else if(!gallery_media_poll(media_op, &result)) return;
+
+    lv_timer_pause(timer);
+    media_pending = false;
+    if(media_op == GALLERY_MEDIA_DELETE) {
+        if(result.status != 0) {
+            lv_label_set_text(dialog_label, "Delete failed.\nOK: Retry    Shutter: Cancel");
+            return;
+        }
+        was_deleted = true;
+        photo_viewer_ui_hide();
+    } else if(result.data) {
+        photo_image = result.data;
+        if(fs_message) { lv_obj_delete(fs_message); fs_message = NULL; }
+        show_image(photo_image);
+        if(fs_label) lv_obj_move_foreground(fs_label);
+    } else {
+        show_message("Photo unavailable");
+    }
+}
+#endif
 
 static void show_index(void)
 {
@@ -196,7 +282,9 @@ static void show_index(void)
     lv_label_set_text(fs_label, buf);
     lv_obj_align(fs_label, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_text_color(fs_label, lv_color_hex(0xffffff), 0);
+#if LV_FONT_MONTSERRAT_16
     lv_obj_set_style_text_font(fs_label, &lv_font_montserrat_16, 0);
+#endif
     lv_obj_set_style_bg_color(fs_label, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(fs_label, LV_OPA_60, 0);
     lv_obj_set_style_pad_all(fs_label, 4, 0);
@@ -217,18 +305,23 @@ void photo_viewer_ui_create(int32_t width, int32_t height, lv_obj_t * parent)
     lv_obj_set_style_bg_opa(fs_cont, LV_OPA_COVER, 0);
     lv_obj_add_event_cb(fs_cont, on_fullscreen_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(fs_cont, LV_OBJ_FLAG_HIDDEN);
+#ifdef ATOMCAM_EMBEDDED
+    media_timer = lv_timer_create(media_tick, 25, NULL);
+    if(media_timer) lv_timer_pause(media_timer);
+#endif
 }
 
 void photo_viewer_ui_destroy(void)
 {
-    video_stop();
-    if(fs_cont) { lv_obj_del(fs_cont); fs_cont = NULL; }
-    if(fs_buf) { lv_draw_buf_destroy(fs_buf); fs_buf = NULL; }
-    fs_img = NULL;
-    fs_label = NULL;
-    dialog_label = NULL;
-    dialog_cont = NULL;
+    clear_media();
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer) { lv_timer_delete(media_timer); media_timer = NULL; }
+#endif
+    if(dialog_cont) dialog_close();
+    if(fs_cont) { lv_obj_delete(fs_cont); fs_cont = NULL; }
     active = false;
+    close_cb = NULL;
+    close_cb_user_data = NULL;
 }
 
 bool photo_viewer_ui_is_active(void)
@@ -249,28 +342,36 @@ void photo_viewer_ui_set_close_callback(photo_viewer_ui_close_cb_t cb, void * us
 
 void photo_viewer_ui_show(const char * filepath, int index, int total)
 {
-    if(!fs_cont) return;
+    if(!fs_cont || !filepath || dialog_cont) return;
+    clear_media();
     cur_index = index;
     total_count = total;
     was_deleted = false;
-    video_stop();
     is_video = bsp_storage_is_video(filepath);
-    video_paused = true;
     lv_snprintf(current_filepath, sizeof(current_filepath), "%s", filepath);
     active = true;
-    if(!is_video) load_image(filepath);
-    else {
-        if(fs_img) { lv_obj_delete(fs_img); fs_img = NULL; }
-        if(fs_label) { lv_obj_delete(fs_label); fs_label = NULL; }
-        if(fs_buf) { lv_draw_buf_destroy(fs_buf); fs_buf = NULL; }
+    if(!is_video) {
+#ifdef ATOMCAM_EMBEDDED
+        if(media_timer) {
+            show_message("Loading photo...");
+            queue_media(GALLERY_MEDIA_PHOTO);
+        } else show_message("Photo unavailable");
+#else
+        fs_buf = load_image_scaled(filepath, scr_w, scr_h);
+        if(fs_buf) show_image(fs_buf);
+        else show_message("Photo unavailable");
+#endif
+    } else {
+#ifdef ATOMCAM_NO_VIDEO
+        show_message("Video playback unavailable");
+#else
+        video_paused = true;
         int w = scr_w;
         int h = scr_h;
         fs_buf = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
         if(fs_buf) {
             memset(fs_buf->data, 0, fs_buf->data_size);
-            fs_img = lv_image_create(fs_cont);
-            lv_image_set_src(fs_img, fs_buf);
-            lv_obj_center(fs_img);
+            show_image(fs_buf);
             video_player = bsp_video_player_open(filepath, w, h, 1);
         }
         video_status = lv_label_create(fs_cont);
@@ -280,6 +381,7 @@ void photo_viewer_ui_show(const char * filepath, int index, int total)
         lv_obj_set_style_bg_opa(video_status, LV_OPA_60, 0);
         lv_obj_align(video_status, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
         if(video_player) { update_video_status(); video_timer = lv_timer_create(video_tick, 30, NULL); }
+#endif
     }
     show_index();
     lv_obj_remove_flag(fs_cont, LV_OBJ_FLAG_HIDDEN);
@@ -287,47 +389,61 @@ void photo_viewer_ui_show(const char * filepath, int index, int total)
 
 void photo_viewer_ui_hide(void)
 {
+    if(!active) return;
     bool deleted = was_deleted;
-    video_stop();
+    clear_media();
     if(dialog_cont) dialog_close();
     active = false;
-    if(fs_label) { lv_obj_delete(fs_label); fs_label = NULL; }
-    if(fs_img) { lv_obj_delete(fs_img); fs_img = NULL; }
-    if(fs_buf) { lv_draw_buf_destroy(fs_buf); fs_buf = NULL; }
-    if(fs_cont) lv_obj_clean(fs_cont);
-    if(fs_cont) lv_obj_add_flag(fs_cont, LV_OBJ_FLAG_HIDDEN);
-    fs_img = NULL;
-    fs_label = NULL;
+    was_deleted = false;
+    lv_obj_add_flag(fs_cont, LV_OBJ_FLAG_HIDDEN);
     if(close_cb) close_cb(deleted, close_cb_user_data);
 }
 
 void photo_viewer_ui_activate(void)
 {
+    if(!active) return;
     if(dialog_cont) {
+#ifdef ATOMCAM_EMBEDDED
+        if(!media_timer) {
+            lv_label_set_text(dialog_label, "Delete unavailable");
+            return;
+        }
+        if(media_op == GALLERY_MEDIA_DELETE && !lv_timer_get_paused(media_timer)) return;
+        lv_label_set_text(dialog_label, "Deleting...");
+        queue_media(GALLERY_MEDIA_DELETE);
+#else
         if(bsp_storage_delete_photo(current_filepath) != 0) {
             lv_label_set_text(dialog_label, "Delete failed.\nOK: Retry    Shutter: Cancel");
             return;
         }
-        dialog_close();
         was_deleted = true;
         photo_viewer_ui_hide();
+#endif
         return;
     }
     if(is_video) {
+#ifndef ATOMCAM_NO_VIDEO
         int paused;
         if(video_player && bsp_video_player_get_status(video_player, NULL, NULL, &paused) == 0) video_paused = paused != 0;
         if(video_player && bsp_video_player_pause(video_player, !video_paused) == 0) {
             video_paused = !video_paused;
             update_video_status();
         }
+#endif
         return;
     }
+#ifdef ATOMCAM_EMBEDDED
+    if(media_timer && !lv_timer_get_paused(media_timer)) return;
+#endif
     show_delete_dialog();
 }
 
 void photo_viewer_ui_back(void)
 {
     if(dialog_cont) {
+#ifdef ATOMCAM_EMBEDDED
+        if(media_timer && media_op == GALLERY_MEDIA_DELETE && !lv_timer_get_paused(media_timer)) return;
+#endif
         dialog_close();
     } else if(active) {
         was_deleted = false;
@@ -338,6 +454,7 @@ void photo_viewer_ui_back(void)
 static void on_fullscreen_clicked(lv_event_t * e)
 {
     LV_UNUSED(e);
+    if(dialog_cont) return;
     was_deleted = false;
     photo_viewer_ui_hide();
 }
@@ -348,7 +465,7 @@ static void dialog_close(void)
     dialog_label = NULL;
     lv_obj_t * dc = dialog_cont;
     dialog_cont = NULL;
-    lv_obj_delete_async(dc);
+    lv_obj_delete(dc);
 }
 
 static void show_delete_dialog(void)
@@ -376,7 +493,9 @@ static void show_delete_dialog(void)
 
     lv_obj_t * title = lv_label_create(box);
     lv_label_set_text(title, "Delete photo?");
+#if LV_FONT_MONTSERRAT_18
     lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
+#endif
     lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
 
     dialog_label = lv_label_create(box);
@@ -387,18 +506,24 @@ static void show_delete_dialog(void)
     lv_obj_t * hint = lv_label_create(box);
     lv_label_set_text(hint, "OK: Delete    Shutter: Cancel");
     lv_obj_set_style_text_color(hint, lv_color_hex(0x888888), 0);
+#if LV_FONT_MONTSERRAT_12
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+#endif
     lv_obj_set_style_pad_top(hint, 12, 0);
 }
 
 void photo_viewer_ui_navigate_left(void)
 {
+#ifndef ATOMCAM_NO_VIDEO
     if(is_video && video_player && !dialog_cont && bsp_video_player_seek(video_player, -10) == 0 && !video_timer)
         video_timer = lv_timer_create(video_tick, 30, NULL);
+#endif
 }
 
 void photo_viewer_ui_navigate_right(void)
 {
+#ifndef ATOMCAM_NO_VIDEO
     if(is_video && video_player && !dialog_cont && bsp_video_player_seek(video_player, 10) == 0 && !video_timer)
         video_timer = lv_timer_create(video_tick, 30, NULL);
+#endif
 }

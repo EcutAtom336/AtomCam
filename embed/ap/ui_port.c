@@ -8,23 +8,48 @@
 #include "cache.h"
 #endif
 #include <lvgl.h>
+#include "src/draw/lv_draw_buf_private.h"
 
 #include "app.h"
+#include "bsp_storage.h"
 #include "gc2145_sensor.h"
 #include "keypad.h"
 #include "lcd_display.h"
-#include "main_ui.h"
 #include "storage.h"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
 #define LCD_BUFFER_COUNT 2
-#define UI_POLL_MS 20
+#define UI_POLL_MS 10
 
 static bk_display_ctlr_handle_t lcd;
 static uint8_t *draw_pixels;
 static uint32_t frame_bytes;
 static bool frame_dirty;
+static lv_draw_buf_handlers_t preview_buf_handlers;
+static frame_buffer_t *preview_frame;
+
+static void *preview_pixels_alloc(size_t size, lv_color_format_t format)
+{
+    LV_UNUSED(format);
+    if (preview_frame) return NULL;
+    preview_frame = frame_buffer_display_malloc(size + LV_DRAW_BUF_ALIGN - 1u);
+    return preview_frame ? preview_frame->frame : NULL;
+}
+
+static void preview_pixels_free(void *pixels)
+{
+    if (preview_frame && preview_frame->frame == pixels) {
+        frame_buffer_display_free(preview_frame);
+        preview_frame = NULL;
+    }
+}
+
+lv_draw_buf_t *atomcam_ui_create_preview(uint32_t width, uint32_t height)
+{
+    return lv_draw_buf_create_ex(&preview_buf_handlers, width, height, LV_COLOR_FORMAT_RGB565, 0);
+}
+
 static struct {
     frame_buffer_t *frame;
     beken_semaphore_t available;
@@ -97,6 +122,7 @@ static const char *tf_result_text(atomcam_tf_boot_status_t status)
     case ATOMCAM_TF_NOT_INSERTED:     return "Not inserted";
     case ATOMCAM_TF_MOUNTED:          return "Mounted";
     case ATOMCAM_TF_MOUNT_FAILED:     return "Mount failed";
+    case ATOMCAM_TF_NEEDS_FORMAT:     return "Needs format in Settings";
     case ATOMCAM_TF_DETECT_UNSTABLE:  return "Detect unstable";
     default:                        return "Unavailable";
     }
@@ -131,6 +157,9 @@ static void ui_task(beken_thread_arg_t arg)
     }
 
     lv_init();
+    preview_buf_handlers = *lv_draw_buf_get_handlers();
+    preview_buf_handlers.buf_malloc_cb = preview_pixels_alloc;
+    preview_buf_handlers.buf_free_cb = preview_pixels_free;
     lv_tick_set_cb(rtos_get_time);
     lv_display_t *display = lv_display_create(width, height);
     if (display == NULL) goto fail_lcd;
@@ -160,16 +189,22 @@ static void ui_task(beken_thread_arg_t arg)
                 storage.internal_mounted);
     boot_result(tf, "TF card", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED);
 
+    bool app_ready = bsp_storage_init() == 0;
     bool confirmed = false;
     lv_indev_t *keypad = atomcam_keypad_create();
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
     boot_result(keys, "Keypad", boot_group ? "Ready" : "Unavailable", boot_group != NULL);
     if (boot_group) {
-        lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
-        lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &confirmed);
-        lv_group_add_obj(boot_group, boot);
-        lv_indev_set_group(keypad, boot_group);
-        lv_label_set_text(prompt, "Press shutter to enter Home");
+        if (app_ready) {
+            lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+            lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &confirmed);
+            lv_group_add_obj(boot_group, boot);
+            lv_indev_set_group(keypad, boot_group);
+            lv_label_set_text(prompt, "Press shutter to enter Home");
+        } else {
+            lv_label_set_text(prompt, "Cannot continue: SD NAND unavailable");
+            BK_LOGW(TAG, "Application requires internal storage\r\n");
+        }
     } else {
         if (keypad) lv_indev_delete(keypad);
         keypad = NULL;
@@ -185,17 +220,14 @@ static void ui_task(beken_thread_arg_t arg)
         if (confirmed) {
             confirmed = false;
             lv_indev_set_group(keypad, NULL);
+            lv_indev_delete(keypad);
             lv_group_delete(boot_group);
             lv_obj_remove_event_cb(boot, boot_key_event);
             app_init(width, height);
             lv_obj_clean(boot);
-            if (!main_ui_bind_keypad(keypad)) {
-                lv_indev_delete(keypad);
-                BK_LOGW(TAG, "LVGL keypad binding failed\r\n");
-                keypad = NULL;
-            }
-            BK_LOGI(TAG, "LVGL Home started (%s)\r\n", keypad ? "GPIO keypad" : "keypad unavailable");
+            BK_LOGI(TAG, "LVGL Home started (GPIO keypad)\r\n");
         }
+        atomcam_keypad_poll();
         present_frame();
         if (delay > UI_POLL_MS) delay = UI_POLL_MS;
         rtos_delay_milliseconds(delay ? delay : 1);
@@ -217,5 +249,5 @@ exit:
 bk_err_t atomcam_ui_start(void)
 {
     return rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "atomcam_ui",
-                              ui_task, 8192, 0);
+                              ui_task, 12288, 0);
 }
