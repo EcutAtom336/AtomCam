@@ -44,6 +44,7 @@
 #define SD_DATA_START    0xFEu
 #define SD_MULTI_WRITE_START 0xFCu
 #define SD_MULTI_WRITE_STOP  0xFDu
+#define NAND_READ_BATCH      32u
 #define NAND_WRITE_BATCH     32u
 #ifndef ATOMCAM_NAND_ACMD23
 #define ATOMCAM_NAND_ACMD23 1 /* Set to 0 for comparison on the same board. */
@@ -66,7 +67,8 @@ static bool nand_block_addressed;
 static bool nand_write_protected;
 static bool nand_multi_write_unsupported;
 static bool nand_preerase = ATOMCAM_NAND_ACMD23 != 0;
-static bool nand_write_stream_unknown;
+static bool nand_multi_read_unsupported;
+static bool nand_stream_unknown; /* CMD18 or CMD25 may still be active. */
 static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
 static bool nand_spi_initialized;
 static bool nand_spi_fault;
@@ -263,9 +265,15 @@ static uint8_t nand_spi_cmd(uint8_t cmd, uint32_t arg)
 {
     uint8_t frame[] = {0x40u | cmd, arg >> 24, arg >> 16, arg >> 8, arg, 0};
     frame[5] = sd_cmd_crc(frame, 5);
-    nand_spi_fault = false;
-    bk_gpio_set_output_low(NAND_CS);
-    if (!nand_spi_wait_ready(false) || !nand_spi_transfer(frame, NULL, sizeof(frame))) return 0xFF;
+    /* CMD12 interrupts CMD18 with CS still low. Do not poll for idle:
+     * the card may already be transmitting the next block. */
+    if (cmd != 12) {
+        nand_spi_fault = false;
+        bk_gpio_set_output_low(NAND_CS);
+        if (!nand_spi_wait_ready(false)) return 0xFF;
+    }
+    if (!nand_spi_transfer(frame, NULL, sizeof(frame))) return 0xFF;
+    if (cmd == 12) (void)nand_spi_byte(0xFF); /* SPI stuff byte before R1b */
     for (unsigned i = 0; i < 8; ++i) {
         uint8_t r1 = nand_spi_byte(0xFF);
         if (!(r1 & 0x80u)) return r1;
@@ -286,29 +294,21 @@ static uint32_t nand_spi_read_u32(void)
     return value;
 }
 
-/* CMD9/10 return a 16-byte register; CMD17 returns a 512-byte sector. */
-static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned len)
+/* Receive one token, payload and CRC without releasing CS. */
+static bool nand_read_block(uint8_t cmd, uint8_t *data, unsigned len)
 {
-    uint8_t r1 = nand_spi_cmd(cmd, arg);
-    uint8_t token = 0xFF;
-    if (r1 == 0) {
-        uint32_t start = rtos_get_time();
-        do {
-            token = nand_spi_byte(0xFF);
-        } while (token == 0xFF && !nand_spi_fault && rtos_get_time() - start < 100u);
-    }
+    uint8_t token;
+    uint32_t start = rtos_get_time();
+    do {
+        token = nand_spi_byte(0xFF);
+    } while (token == 0xFF && !nand_spi_fault && rtos_get_time() - start < 100u);
     if (token != SD_DATA_START) {
-        nand_spi_end();
-        BK_LOGW(TAG, "onboard SD NAND CMD%u failed (R1=0x%02x, token=0x%02x)\r\n",
-                (unsigned)cmd, (unsigned)r1, (unsigned)token);
+        BK_LOGW(TAG, "SD NAND CMD%u token=0x%02x\r\n", (unsigned)cmd, (unsigned)token);
         return false;
     }
-
     uint8_t trailer[2];
-    bool transferred = nand_spi_transfer(NULL, data, len) &&
-                       nand_spi_transfer(NULL, trailer, sizeof(trailer));
-    nand_spi_end();
-    if (!transferred || nand_spi_fault) return false;
+    if (!nand_spi_transfer(NULL, data, len) ||
+        !nand_spi_transfer(NULL, trailer, sizeof(trailer))) return false;
     uint16_t crc = 0;
     for (unsigned i = 0; i < len; ++i) crc = sd_data_crc(crc, data[i]);
     uint16_t wire_crc = (uint16_t)((trailer[0] << 8) | trailer[1]);
@@ -317,6 +317,16 @@ static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned le
         return false;
     }
     return true;
+}
+
+/* CMD9/10 return a 16-byte register; CMD17 returns a 512-byte sector. */
+static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned len)
+{
+    uint8_t r1 = nand_spi_cmd(cmd, arg);
+    bool ok = r1 == 0 && nand_read_block(cmd, data, len);
+    nand_spi_end();
+    if (r1) BK_LOGW(TAG, "SD NAND CMD%u R1=0x%02x\r\n", (unsigned)cmd, (unsigned)r1);
+    return ok && !nand_spi_fault;
 }
 
 static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
@@ -461,6 +471,42 @@ static uint32_t nand_address(LBA_t sector)
     return nand_block_addressed ? sector : sector * SECTOR_SIZE;
 }
 
+static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
+{
+    ++nand_stats.cmd18;
+    uint8_t r1 = nand_spi_cmd(18, nand_address(sector));
+    if (r1 != 0 && r1 != 0xFF) {
+        nand_spi_end();
+        if (r1 == SD_R1_ILLEGAL && !nand_spi_fault) {
+            nand_multi_read_unsupported = true;
+            BK_LOGW(TAG, "SD NAND CMD18 unsupported; reverting to CMD17\r\n");
+            return RES_PARERR;
+        }
+        BK_LOGW(TAG, "SD NAND CMD18 rejected R1=0x%02x\r\n", (unsigned)r1);
+        return RES_ERROR;
+    }
+
+    UINT done = 0;
+    while (r1 == 0 && done < count && !io_expired() &&
+           nand_read_block(18, data + done * SECTOR_SIZE, SECTOR_SIZE)) ++done;
+    nand_stats.read_multi_blocks += done;
+    /* A missing R1 may also mean the card entered streaming mode. Always
+     * try to stop, even after CRC/token failure or a cooperative deadline. */
+    bool stopped = !nand_spi_fault && nand_spi_cmd(12, 0) == 0 && nand_spi_wait_ready(true);
+    nand_spi_end();
+    if (!stopped || nand_spi_fault) {
+        nand_stream_unknown = true;
+        BK_LOGW(TAG, "SD NAND CMD12 failed at LBA=%lu; reboot required\r\n", (unsigned long)sector);
+        return RES_ERROR;
+    }
+    if (done != count) {
+        BK_LOGW(TAG, "SD NAND CMD18 incomplete LBA=%lu blocks=%u/%u R1=0x%02x\r\n",
+                (unsigned long)sector, done, count, (unsigned)r1);
+        return RES_ERROR;
+    }
+    return RES_OK;
+}
+
 /* Measure post-response and stop-token ready waits, not command setup. */
 static bool nand_program_ready(bool cleanup)
 {
@@ -563,7 +609,7 @@ static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
             BK_LOGW(TAG, "SD NAND does not support CMD25; using CMD24\r\n");
             return RES_PARERR;
         }
-        if (r1 == 0xFF || nand_spi_fault) nand_write_stream_unknown = true;
+        if (r1 == 0xFF || nand_spi_fault) nand_stream_unknown = true;
         BK_LOGW(TAG, "SD NAND CMD25 rejected (LBA=%lu, R1=0x%02x)\r\n",
                 (unsigned long)sector, (unsigned)r1);
         return RES_ERROR;
@@ -588,7 +634,7 @@ static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
     }
     nand_spi_end();
     if (!stopped || nand_spi_fault) {
-        nand_write_stream_unknown = true;
+        nand_stream_unknown = true;
         BK_LOGW(TAG, "SD NAND CMD25 unsafe: LBA=%lu blocks=%u/%u response=0x%02x stop_attempted=%u SPI_fault=%u; reboot required\r\n",
                 (unsigned long)sector, done, count, (unsigned)response,
                 (unsigned)stop_attempted, (unsigned)nand_spi_fault);
@@ -750,7 +796,7 @@ DSTATUS disk_status(BYTE drive)
             return STA_NOINIT | STA_NODISK;
         }
     }
-    if (!sector_counts[drive] || (drive == DISK_NAND && nand_write_stream_unknown)) return STA_NOINIT;
+    if (!sector_counts[drive] || (drive == DISK_NAND && nand_stream_unknown)) return STA_NOINIT;
     return drive == DISK_NAND && nand_write_protected ? STA_PROTECT : 0;
 }
 
@@ -809,8 +855,21 @@ DRESULT disk_read(BYTE drive, BYTE *data, LBA_t sector, UINT count)
     DRESULT ret = check_io(drive, sector, count);
     if (ret != RES_OK) return ret;
     if (drive == DISK_TF) return tf_transfer(data, NULL, sector, count);
-    for (UINT i = 0; i < count; ++i, data += SECTOR_SIZE) {
-        if (io_expired() || !nand_read_data(17, nand_address(sector + i), data, SECTOR_SIZE)) return RES_ERROR;
+    while (count) {
+        if (io_expired()) return RES_ERROR;
+        UINT chunk = 1;
+        if (count > 1 && !nand_multi_read_unsupported) {
+            chunk = count > NAND_READ_BATCH ? NAND_READ_BATCH : count;
+            ret = nand_read_batch(sector, data, chunk);
+            if (ret == RES_PARERR && nand_multi_read_unsupported) continue;
+            if (ret != RES_OK) return ret;
+        } else {
+            ++nand_stats.cmd17;
+            if (!nand_read_data(17, nand_address(sector), data, SECTOR_SIZE)) return RES_ERROR;
+        }
+        sector += chunk;
+        data += chunk * SECTOR_SIZE;
+        count -= chunk;
     }
     return RES_OK;
 }
@@ -1046,7 +1105,7 @@ void atomcam_storage_log_status(void)
     /* Preserve the removal latch; this is a snapshot, not a mount attempt. */
     BK_LOGW(TAG, "Photo disks: NAND fs=%u sectors=%lu stream_unknown=%u wp=%u SPI_fault=%u\r\n",
             (unsigned)volumes[DISK_NAND].fs_type, (unsigned long)sector_counts[DISK_NAND],
-            (unsigned)nand_write_stream_unknown, (unsigned)nand_write_protected, (unsigned)nand_spi_fault);
+            (unsigned)nand_stream_unknown, (unsigned)nand_write_protected, (unsigned)nand_spi_fault);
     BK_LOGW(TAG, "Photo disks: TF fs=%u sectors=%lu detect=%u present=%u removed=%u mount_id=%u\r\n",
             (unsigned)volumes[DISK_TF].fs_type, (unsigned long)sector_counts[DISK_TF],
             (unsigned)tf_detect_ready, (unsigned)(tf_detect_ready && tf_present()),
@@ -1168,7 +1227,7 @@ static bool mount_internal_boot(bool retry_only, uint32_t *clock_hz)
     FRESULT ret = FR_NOT_READY;
     if (volumes[DISK_NAND].fs_type) {
         if (atomcam_storage_volume(DISK_NAND, NULL) == ATOMCAM_VOLUME_MOUNTED) ret = FR_OK;
-    } else if (!nand_write_stream_unknown) {
+    } else if (!nand_stream_unknown) {
         for (unsigned attempt = 0; attempt < (retry_only ? 1u : 3u); ++attempt) {
             bool safe = retry_only || attempt != 0;
             if (attempt) rtos_delay_milliseconds(100u * attempt);

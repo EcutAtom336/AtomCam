@@ -98,6 +98,7 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
     ret = f_lseek(&file, 0);
     if (ret != FR_OK) goto cleanup;
     stage = "read/check";
+    atomcam_nand_stats_reset();
     uint32_t read_us = 0;
     for (unsigned i = 0; i < count; ++i) {
         if (cancelled()) goto cleanup;
@@ -112,6 +113,11 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         }
     }
     BK_LOGI(TAG, "read=%u KiB/s\r\n", rate(read_us));
+    if (!drive) {
+        atomcam_nand_stats_t s = atomcam_nand_stats();
+        BK_LOGI(TAG, "CMD17/18=%u/%u read_multi_blocks=%u\r\n",
+                (unsigned)s.cmd17, (unsigned)s.cmd18, (unsigned)s.read_multi_blocks);
+    }
     result = BENCH_DONE;
 cleanup:
     if (cancelled()) result = BENCH_CANCELLED;

@@ -66,8 +66,9 @@ void atomcam_storage_release(void);
 /* Log both drives without issuing media I/O. Hold the storage lock. */
 void atomcam_storage_log_status(void);
 
-/* Per-save counters, accessed only under the storage lock. */
+/* Per-operation counters, accessed only under the storage lock. */
 typedef struct {
+    uint32_t cmd17, cmd18, read_multi_blocks;
     uint32_t cmd24, cmd25, single_blocks, multi_blocks;
     uint32_t acmd23, data_busy_us, stop_busy_us, max_busy_us;
     unsigned waits[6]; /* <100, <500, <1000, <5000, <20000, >=20000 us */
