@@ -10,5 +10,6 @@ bk_flash_dev_*.log
 
 # AtomCam 模拟器构建与本地磁盘
 /sim/build/
+/sim/.deps/
 .int_disk/
 .ext_disk/

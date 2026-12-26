@@ -1,4 +1,5 @@
 #include "app.h"
+#include "app_font.h"
 #include "main_ui.h"
 #include "status_bar.h"
 
@@ -953,6 +954,7 @@ void app_init(int32_t width, int32_t height)
 #else
     status_bar_set_display_only(false);
 #endif
+    app_font_init();
     app_init_full(width, height);
 #endif
 }
@@ -970,6 +972,7 @@ void app_deinit(void)
 #ifndef ATOMCAM_LCD_ONLY
     if(full_app_running) {
         app_deinit_full();
+        app_font_deinit();
         return;
     }
 #endif

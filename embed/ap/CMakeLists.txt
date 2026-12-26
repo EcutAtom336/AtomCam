@@ -20,7 +20,7 @@ if(NOT EXISTS "${esp_camera_dir}/sensors/private_include/gc2145_settings.h")
 endif()
 set(incs . "${app_dir}" "${fatfs_dir}" "${gc2145_dir}")
 set(srcs
-    ap_main.c lcd_display.c ui_port.c keypad.c bsp_audio.c "${app_dir}/player_ui.c"
+    ap_main.c lcd_display.c ui_port.c keypad.c bsp_audio.c bsp_font.c "${app_dir}/player_ui.c"
     gc2145_port.c "${gc2145_dir}/gc2145.c" bsp_camera.c dvp_stream.c bsp_photo.c photo_jpeg.c photo_id.c photo_job.c
     storage.c storage_bench.c usb_control.c usb_storage.c update.c update_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
     ${ATOMCAM_APP_CORE} ${ATOMCAM_APP_FEATURES} "${app_dir}/gallery_media.c"

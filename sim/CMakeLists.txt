@@ -38,6 +38,7 @@ add_executable(lvglsim
     bsp/bsp_photo.c
     bsp/bsp_settings.c
     bsp/bsp_storage.c
+    bsp/bsp_font.c
     bsp/bsp_system.c
     bsp/bsp_video.c
     bsp/camera.c
@@ -59,7 +60,11 @@ if(BUILD_TESTING)
         add_test(NAME player_formats COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/audio.sh" $<TARGET_FILE:test_audio>)
     endif()
     set(test_data "${CMAKE_CURRENT_BINARY_DIR}/test-data")
-    file(MAKE_DIRECTORY "${test_data}/lcd" "${test_data}/full")
+    file(MAKE_DIRECTORY "${test_data}/lcd" "${test_data}/full" "${test_data}/font-test/.int_disk/system/fonts")
+    add_executable(test_font tests/font.c bsp/bsp_font.c ${ATOMCAM_FONTS})
+    target_include_directories(test_font PRIVATE "${app_dir}" bsp)
+    target_link_libraries(test_font PRIVATE lvgl::lvgl Threads::Threads)
+    add_test(NAME external_font COMMAND test_font --fixture WORKING_DIRECTORY "${test_data}/font-test")
     # Startup must still work in LCD-only mode when simulator storage is unusable.
     file(WRITE "${test_data}/lcd/.int_disk" "Not a directory\n")
     add_test(NAME home_lcd_only COMMAND lvglsim --lcd-only --smoke WORKING_DIRECTORY "${test_data}/lcd")
