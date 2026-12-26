@@ -20,6 +20,8 @@
 #include "bsp_storage.h"
 #include "atomcam_gc2145.h"
 #include "keypad.h"
+#include "main_ui.h"
+#include "home_idle.h"
 #include "usb_storage.h"
 #include "usb_control.h"
 #include "update.h"
@@ -276,6 +278,8 @@ static void ui_task(beken_thread_arg_t arg)
     uint32_t pending = 0;
     unsigned usb_luns = 0;
     int bench_drive = -1, bench_pass = 0;
+    home_idle_t idle = {0};
+    bool dark = false;
     lv_indev_t *keypad = atomcam_keypad_create();
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
     lv_obj_t *usb_hint = boot_label(boot, app_ready && boot_group ? BOOT_TOOLS : "", 166);
@@ -432,8 +436,17 @@ static void ui_task(beken_thread_arg_t arg)
             lv_obj_clean(boot);
             BK_LOGI(TAG, "LVGL Home started (GPIO keypad)\r\n");
         }
-        atomcam_keypad_poll();
-        if (sleep_requested) enter_sleep();
+        bool input = atomcam_keypad_poll(dark);
+        home_idle_action_t action = home_idle_update(&idle, lv_tick_get(), main_ui_is_visible(), input);
+        if (sleep_requested || (action == HOME_SLEEP && !atomcam_photo_busy())) {
+            enter_sleep();
+            /* Only a rejected request returns. Show the reason and allow a
+             * fresh idle interval instead of retrying on every UI tick. */
+            idle.active = false;
+            action = HOME_LIT;
+        }
+        bool blank = action != HOME_LIT;
+        if (blank != dark && atomcam_lcd_backlight(!blank) == BK_OK) dark = blank;
         present_frame();
         if (delay > UI_POLL_MS) delay = UI_POLL_MS;
         if (usb_luns) atomcam_usb_service(delay);

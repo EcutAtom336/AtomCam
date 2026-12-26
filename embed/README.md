@@ -58,6 +58,8 @@
 
 ## 低功耗与唤醒
 
+仅在 Home 计时：最后一次按键松开后 **30 秒**关闭背光，**累计 120 秒**进入深睡（不是熄屏后再等 120 秒）。熄屏期间任意键可亮屏，该次按下和松开均不执行菜单操作；深睡后只能用快门唤醒。离开 Home 停止计时，返回后重新计时。自动深睡遇到照片任务会等任务完成；若休眠请求失败，亮屏显示原因并重新计时。
+
 仅在 Home 开始的快门长按有效。看到 `Release shutter to sleep` 后松开，避免原按键立即唤醒。照片仍在保存、存储锁忙、同步失败或 HID 已接收远程请求时不进入深睡。Camera、Files 长按返回 Home 的那次松手不会触发休眠。
 
 - 板载 U5 是 SPI 模式 SD NAND，TF 使用 SDIO，两者共用不可单独关断的电源。先同步并卸载，再释放控制器；保持 GPIO3（CS）高、GPIO2 和 GPIO14（CLK）低，让介质在停钟时待机。不是物理断电，也不向 SD 设备发送 NOR 休眠命令。启动 NOR 由 SDK 管理，不在运行中的 XIP 代码里手动关停。
@@ -89,6 +91,7 @@ Player 播放根目录 `music/` 下的 MP3、OGG、WAV 和 FLAC 文件，扩展�
 主机验证 JPEG 头、像素格式、CRC16 全部状态/字节组合和双卷 FatFs 编号行为：
 
 ```sh
+cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/home_idle_test.c -o /tmp/atomcam-home-idle-test && /tmp/atomcam-home-idle-test
 cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/jpeg_test.c -o /tmp/atomcam-jpeg-test && /tmp/atomcam-jpeg-test
 ff=embed/third_party/fatfs/source
 cc -std=c11 -O2 -Wall -Wextra -Iembed/ap -I"$ff" -include embed/ap/atomcam_ffconf.h \

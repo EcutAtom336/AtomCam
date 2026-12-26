@@ -72,6 +72,12 @@ int atomcam_photo_poll(void)
     return result == SAVED ? 1 : -1;
 }
 
+bool atomcam_photo_busy(void)
+{
+    return __atomic_load_n(&preparing, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&state, __ATOMIC_ACQUIRE) == WRITING;
+}
+
 void atomcam_photo_drain(void)
 {
     wait_for_prepare();

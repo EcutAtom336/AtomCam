@@ -88,15 +88,21 @@ void bsp_input_set_callback(bsp_key_callback_t callback, void *user_data)
     }
 }
 
-void atomcam_keypad_poll(void)
+bool atomcam_keypad_poll(bool wake_only)
 {
-    if (!app_callback) return;
+    if (!app_callback) return false;
     unsigned key = sample_keys();
-    if (key == reported_key) return;
+    if (key == reported_key) return key < KEY_COUNT;
+    static bool wake_key;
     unsigned previous = reported_key;
     reported_key = key;
-    if (key < KEY_COUNT) app_callback(keys[key].app_key, true, app_callback_arg);
-    else if (previous < KEY_COUNT) app_callback(keys[previous].app_key, false, app_callback_arg);
+    if (key < KEY_COUNT) {
+        wake_key = wake_only;
+        if (!wake_key) app_callback(keys[key].app_key, true, app_callback_arg);
+    } else if (!wake_key && previous < KEY_COUNT) {
+        app_callback(keys[previous].app_key, false, app_callback_arg);
+    }
+    return true;
 }
 
 lv_indev_t *atomcam_keypad_create(void)

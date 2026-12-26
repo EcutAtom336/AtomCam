@@ -195,7 +195,7 @@ static bk_err_t panel_init(const void *handle)
 static bk_err_t panel_off(const void *handle)
 {
     const bk_lcd_i80_handle_t *bus = handle;
-    bk_gpio_set_output_low(LCD_BACKLIGHT_GPIO);
+    atomcam_lcd_backlight(false);
     if (!bus || !bus->write_cmd || bus->write_cmd(0x28, NULL, 0) != BK_OK) return BK_FAIL;
     bk_err_t ret = bus->write_cmd(0x10, NULL, 0); /* ST7789 SLPIN */
     rtos_delay_milliseconds(120);
@@ -248,6 +248,11 @@ static const lcd_device_t panel = {
     .off = panel_off,
 };
 
+bk_err_t atomcam_lcd_backlight(bool on)
+{
+    return bk_gpio_set_output_value(LCD_BACKLIGHT_GPIO, on);
+}
+
 static bk_err_t backlight_init(void)
 {
     bk_err_t ret = bk_gpio_driver_init();
@@ -263,7 +268,7 @@ static bk_err_t backlight_init(void)
 
     ret = bk_gpio_enable_output(LCD_BACKLIGHT_GPIO);
     if (ret == BK_OK) {
-        ret = bk_gpio_set_output_high(LCD_BACKLIGHT_GPIO);
+        ret = atomcam_lcd_backlight(true);
     }
     return ret;
 }

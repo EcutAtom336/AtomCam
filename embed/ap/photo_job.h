@@ -9,6 +9,8 @@ void atomcam_photo_prepare(void);
 bool atomcam_photo_submit(bsp_camera_frame_t *frame);
 /* Returns 0 while saving, 1 on success, -1 on failure. Consume once per submit. */
 int atomcam_photo_poll(void);
+/* Non-consuming idle check for automatic sleep. */
+bool atomcam_photo_busy(void);
 /* For app teardown only; wait until an outstanding save has released its frame. */
 void atomcam_photo_drain(void);
 
