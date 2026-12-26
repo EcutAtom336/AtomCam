@@ -25,7 +25,7 @@ static uint32_t rtos_get_time(void) { return now; }
 static usb_event_t queue[8];
 static unsigned head, tail, stalls, writes, syncs;
 static uint8_t ram[2][16 * BLOCK];
-static bool removed, write_error;
+static bool removed, write_error, sync_error;
 static int rtos_init_queue(void **q, const char *name, unsigned size, unsigned depth)
 {
     assert(name && size == sizeof(queue[0]) && depth == 8);
@@ -70,7 +70,7 @@ DRESULT disk_ioctl(BYTE d, BYTE cmd, void *p)
 {
     if (disk_status(d)) return RES_NOTRDY;
     if (cmd == GET_SECTOR_COUNT) *(LBA_t *)p = 16 - d;
-    else { assert(cmd == CTRL_SYNC); syncs++; }
+    else { assert(cmd == CTRL_SYNC); syncs++; if (sync_error) return RES_ERROR; }
     return RES_OK;
 }
 DRESULT disk_read(BYTE d, BYTE *p, LBA_t lba, UINT n)
@@ -147,8 +147,29 @@ int main(void)
     notify(USBD_EVENT_CONFIGURED, NULL);
     atomcam_usb_service(0); atomcam_usb_service(0);
     assert(phase == COMMAND && writes == 2);
+    assert(!atomcam_usb_ejected()); /* TF ejection cannot finish an OTA session. */
+    sync_error = true;
+    issue(0, SCSI_CMD_STARTSTOPUNIT, 2 << 8, 0); status(1);
+    assert(!atomcam_usb_ejected());
+    sync_error = false;
+    issue(0, SCSI_CMD_SYNCHCACHE10, 0, 0); status(0);
+    assert(!atomcam_usb_ejected());
+    issue(0, SCSI_CMD_STARTSTOPUNIT, 2 << 8, 0);
+    assert(!atomcam_usb_ejected());
+    status(0);
+    assert(atomcam_usb_ejected());
     assert(!atomcam_usb_stop());
     now += 1000;
+    assert(atomcam_usb_stop());
+    assert(!atomcam_usb_return_to_hid());
+    assert(atomcam_usb_start(1));
+    notify(USBD_EVENT_CONFIGURED, NULL);
+    atomcam_usb_service(0);
+    assert(!atomcam_usb_ejected() && !atomcam_usb_return_to_hid());
+    issue(0, SCSI_CMD_STARTSTOPUNIT, (2 << 8) | 0x80, 0);
+    assert(!atomcam_usb_return_to_hid());
+    status(0);
+    assert(atomcam_usb_return_to_hid() && atomcam_usb_ejected());
     assert(atomcam_usb_stop());
     puts("USB MSC tests passed");
 }

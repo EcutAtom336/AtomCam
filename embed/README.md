@@ -160,7 +160,7 @@ AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和
 
 ## USB 移动存储（开机手动进入）
 
-- 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。正常按快门进入 Home 不会启动 USB；从 Home 进入传输模式需要重启。
+- 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。进 Home 时只保留 HID 控制通道，不自动共享文件；从 Home 也可由电脑发命令让设备重启进入单盘传输模式，见下文。
 - 只导出已挂载的板载 SD NAND（LUN 0）和进入时已挂载的 TF（可选 LUN 1），不导出启动 NOR。**两个盘都可写**，包括 `0:/app_config.txt`；首次测试先备份，不要接受电脑的格式化提示。盘符和卷标由电脑及文件系统决定。
 - 在电脑上安全弹出全部磁盘，拔线后按 **F2（左）** 结束 USB，确认重新挂载成功，再按快门进入 Home。拔线不会自动退出，不能用 F2 代替电脑安全弹出。传输时不要拔卡、换卡或断电；换 TF 请先退出再重新进入。TF 拔出一旦被采样就会锁定为无介质，直到退出。
 - `ap/usb_storage.c` 使用 SDK CherryUSB Device 核心，自行处理 MSC Bulk-Only/SCSI（SDK 自带 `CONFIG_USBD_MSC` 示例硬编码 SDIO，必须保持关闭）。USB 中断向队列发事件，开机 UI 任务在应用启动前独占存储锁，卸载 FatFs，处理扇区读写，退出时关闭 USB、同步并重挂。没有 Host 供电控制，不操作 F1。当前 VID/PID 和固定序列号仅用于开发，量产前需更换。
@@ -173,6 +173,42 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
 ```
 
 实板验收：分别无卡和带卡启动，确认枚举出一个和两个磁盘、容量正确；在两盘分别复制不同的测试文件，安全退出后重进并比对文件内容，再退出拍照并验证相册。检查仅接充电器按快门仍能进 Home，以及多次 F5/F2 循环。
+
+## Linux 一键 USB OTA（开发版）
+
+首次先通过下文所述的手动 V2 拖拽升级或 UART 安装支持 HID 的固件。旧固件不会响应电脑控制命令。使用 Type-C 数据线，先备份，保证供电；全程只连接一台 AtomCam，使用同一 USB 端口。**只连接可信电脑**：HID 命令没有身份验证，主机可要求重启、读写整个板载盘并安装固件，CRC 不是数字签名。
+
+电脑需 Python 3、Linux hidraw、diskseq（建议内核 5.15+）、支持 renameat2 的 libc、udisks2，以及本地会话的挂载和 SG_IO 弹出权限。使用 systemd-logind 的开发机可选安装限定设备的 udev 规则（授予本地活动用户 HID 和板载整盘读写权，勿用于不可信外设），然后重新连接一次：
+
+```sh
+sudo install -m 0644 embed/70-atomcam.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+从仓库根目录以普通用户执行，以下命令任选一条：
+
+```sh
+./embed/ota_bk7258.sh --info       # 查看当前版本和状态，不重启
+./embed/ota_bk7258.sh --storage    # 只进入板载盘模式，使用完请安全弹出，不触发升级
+./embed/ota_bk7258.sh              # 升级到当前构建（不是按文件日期猜测）
+./embed/ota_bk7258.sh --build      # 编译并升级
+./embed/ota_bk7258.sh --image /path/to/UPDATE_xxx.ACM
+```
+
+硬件检测页和 Home 均运行厂商 HID（1209:0002，48 字节无编号 Feature，EP0）。电脑发出目标版本后，UI 任务等待存储锁、同步磁盘，将一次性请求写入 AP EasyFlash `ac_usb_v2`，软件重启并在共享前删除标记。远程模式只导出板载 NAND（1209:0001），不导出 TF。主机检查同一物理端口、磁盘型号和 diskseq；先写临时文件，同步并回读后再改名，不覆盖已有升级包。卸载后发送 SCSI START STOP UNIT 弹出，设备确认同步并发完 CSW 后才自动退出。只有远程 OTA 且包版本与请求一致才安装；脚本等原端口 HID 报告目标版本才算成功。重启后停在 Hardware check，不恢复之前的取景状态。升级到不支持 HID 的旧固件将无法完成最后验证。
+
+若开始升级时已经处于单盘 USB 存储模式，脚本先安全卸载、弹出原会话，等同一端口恢复 HID，再按目标版本发起新的 OTA，不直接把升级包写进普通共享会话。切换时使用 START STOP UNIT 的 CONTROL 厂商位 7，支持此命令的固件不会扫描旧会话中的包。旧版手动 F5 共享可能需要在弹出后按一次 F2；F5 同时共享 TF 和板载盘时，脚本拒绝自动断开，请先安全弹出两盘再按 F2。`--info` 和 `--storage` 遇到已共享的设备只报告状态，不影响当前传输。
+
+出错不要直接拔线或断电。已有 `.ACM` 时先检查并移走旧包；若脚本中途退出，先在电脑安全卸载全部卷。仅卸载不是弹出；若没有收到弹出命令，设备会保持共享，不按超时强制抢回磁盘。需要取消时在确认主机已释放磁盘后按 F2（远程模式未收到弹出应答时不会安装）。手动 F5 共享仍按原 F2 退出流程处理。`--storage` 不自动执行 OTA，残留升级包请移走，防止下次手动 F5/F2 时触发。
+
+离线验证（还需实板检查 HID 枚举、按键/取景与照片保存期间的切换、不断线重枚举、安全弹出、OTA 和版本回查）：
+
+```sh
+python3 -B embed/tests/test_atomcam_usb.py
+cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
+  -isystem ../armino/bk_avdk_smp/ap/include embed/tests/usb_control_test.c embed/ap/update.c \
+  -o /tmp/atomcam-hid-test && /tmp/atomcam-hid-test
+```
 
 ## USB 拖拽升级（开发版）
 

@@ -15,6 +15,7 @@
 #include "atomcam_gc2145.h"
 #include "keypad.h"
 #include "usb_storage.h"
+#include "usb_control.h"
 #include "update.h"
 #include "lcd_display.h"
 #include "storage.h"
@@ -236,11 +237,19 @@ static void ui_task(beken_thread_arg_t arg)
     lv_refr_now(display);
     present_frame();
     BK_LOGI(TAG, "Hardware checks complete\r\n");
+    usb_session_t session = usb_control_boot();
+    if (!app_ready) session.mode = USB_LOCAL;
+    if (session.mode == USB_LOCAL) usb_control_open();
 
     for (;;) {
         uint32_t delay = lv_timer_handler();
         uint32_t key = pending;
         pending = 0;
+        bool remote = session.mode != USB_LOCAL;
+        if (remote && !usb_luns) key = LV_KEY_RIGHT;
+        if (!usb_luns && !remote) usb_control_poll(app_ready && bench_drive < 0 && !bench_pass);
+        bool handoff = usb_luns && atomcam_usb_return_to_hid();
+        bool ejected = handoff || (remote && usb_luns && atomcam_usb_ejected());
         if (bench_pass) {
             if (key == LV_KEY_LEFT) storage_bench_cancel();
             int current = storage_bench_status();
@@ -272,7 +281,7 @@ static void ui_task(beken_thread_arg_t arg)
             bench_drive = key == LV_KEY_DOWN;
             lv_label_set_text(usb_hint, bench_drive ? "Write 32 MiB to TF card?" : "Write 32 MiB to SD NAND?");
             lv_label_set_text(prompt, "Shutter: Start   F2: Cancel");
-        } else if (usb_luns && key == LV_KEY_LEFT) {
+        } else if (usb_luns && (key == LV_KEY_LEFT || ejected)) {
             if (atomcam_usb_stop()) {
                 storage = atomcam_storage_usb_end(usb_luns);
                 usb_luns = 0;
@@ -285,7 +294,13 @@ static void ui_task(beken_thread_arg_t arg)
                 lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
                 BK_LOGI(TAG, "USB storage stopped\r\n");
                 char target[UPDATE_ID_SIZE];
-                update_status_t status = app_ready ? update_find(target) : UPDATE_NONE;
+                bool scan = !handoff && (!remote || (session.mode == USB_REMOTE_OTA && ejected));
+                update_status_t status = app_ready && scan ? update_find(target) : UPDATE_NONE;
+                if (remote && scan && (status != UPDATE_READY || strcmp(session.target, target))) {
+                    BK_LOGW(TAG, "Remote OTA missing or mismatched target %s\r\n", session.target);
+                    status = UPDATE_ERROR;
+                }
+                session.mode = USB_LOCAL;
                 if (status == UPDATE_READY) {
                     lv_label_set_text_fmt(usb_hint, "To: %s", target);
                     lv_label_set_text(prompt, "Updating. Keep power on!");
@@ -306,23 +321,28 @@ static void ui_task(beken_thread_arg_t arg)
                 } else if (status == UPDATE_ERROR) {
                     lv_label_set_text(prompt, "Check update files. See UART");
                 }
-            } else {
+                usb_control_open();
+            } else if (!ejected) {
                 lv_label_set_text(prompt, "USB busy. Wait, then retry F2");
             }
         } else if (!usb_luns && app_ready && key == LV_KEY_RIGHT) {
-            usb_luns = atomcam_storage_usb_begin();
-            if (usb_luns && atomcam_usb_start(usb_luns)) {
-                BK_LOGI(TAG, "USB storage started: %u LUN(s)\r\n", usb_luns);
+            usb_luns = usb_control_close() ? atomcam_storage_usb_begin() : 0;
+            /* Keep both volumes locked; never expose the TF in remote mode. */
+            unsigned exported = remote ? 1u : usb_luns;
+            if (usb_luns && atomcam_usb_start(exported)) {
+                BK_LOGI(TAG, "USB storage started: %u LUN(s), mode=%u\r\n", exported, session.mode);
                 lv_label_set_text(nand, "SD NAND: USB storage");
-                lv_label_set_text(tf, usb_luns == 2 ? "TF card: USB storage" : "TF card: Not shared");
-                lv_label_set_text(usb_hint, "Eject disks on PC, then unplug");
-                lv_label_set_text(prompt, "F2: Exit & auto-update");
+                lv_label_set_text(tf, exported == 2 ? "TF card: USB storage" : "TF card: Not shared");
+                lv_label_set_text(usb_hint, remote ? "Remote USB: eject on PC" : "Eject disks on PC, then unplug");
+                lv_label_set_text(prompt, !remote ? "F2: Exit & auto-update" :
+                                  session.mode == USB_REMOTE_OTA ? "OTA: keep power on!" : "Storage only");
             } else {
                 if (usb_luns) {
                     storage = atomcam_storage_usb_end(usb_luns);
                     app_ready = storage.internal_mounted && bsp_storage_init() == 0;
                     usb_luns = 0;
                 }
+                session.mode = USB_LOCAL;
                 lv_label_set_text(usb_hint, app_ready ? "USB failed. F5: retry" : "");
                 if (!app_ready) {
                     boot_result(nand, "SD NAND", "Mount failed", false);

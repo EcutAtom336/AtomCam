@@ -41,7 +41,17 @@ static struct CSW csw __attribute__((aligned(4)));
 /* MUSB reads a whole packet before checking for a short OUT transfer. */
 static uint8_t data[8 * BLOCK] __attribute__((aligned(4)));
 static uint32_t sector, chunk, last_io_ms;
-static bool recent_io;
+static bool recent_io, eject_ack, return_to_hid;
+
+bool atomcam_usb_return_to_hid(void)
+{
+    return return_to_hid;
+}
+
+bool atomcam_usb_ejected(void)
+{
+    return eject_ack;
+}
 
 static uint32_t generation(void)
 {
@@ -230,7 +240,17 @@ void atomcam_usb_service(uint32_t wait_ms)
     if (event.ep != (phase == COMMAND || phase == WRITE_BLOCKS ? EP_OUT : EP_IN)) return halt();
     if (phase == COMMAND) return command(event.bytes);
     if (event.bytes != chunk) return halt();
-    if (phase == STATUS) return transfer(COMMAND, USB_SIZEOF_MSC_CBW);
+    if (phase == STATUS) {
+        /* Don't tear down EP IN until the host has taken the successful CSW. */
+        if (!csw.bStatus && !cbw.bLUN && cbw.CB[0] == SCSI_CMD_STARTSTOPUNIT &&
+            (cbw.CB[4] & 3) == 2) {
+            eject_ack = true;
+            /* Vendor bit 7 of the SCSI CONTROL byte: close this single-LUN
+             * session without scanning files. Never disconnect a live TF. */
+            return_to_hid = !max_lun && cbw.bCBLength >= 6 && cbw.CB[5] == 0x80;
+        }
+        return transfer(COMMAND, USB_SIZEOF_MSC_CBW);
+    }
     if (phase == REPLY) return finish();
     bool write = phase == WRITE_BLOCKS;
     last_io_ms = rtos_get_time();
@@ -245,7 +265,7 @@ bool atomcam_usb_start(unsigned luns)
     if (!luns || luns > 2) return false;
     if (!events && rtos_init_queue(&events, "usb_msc", sizeof(usb_event_t), 8) != BK_OK) return false;
     rtos_reset_queue(&events);
-    recent_io = false;
+    recent_io = eject_ack = return_to_hid = false;
     max_lun = luns - 1;
     memset(media, 0, sizeof(media));
     /* Only a successful close clears the SDK interface list. An open
@@ -263,8 +283,7 @@ bool atomcam_usb_start(unsigned luns)
 
 bool atomcam_usb_stop(void)
 {
-    /* Guard accidental key presses during a copy. Silence isn't proof of
-     * disconnect: the user must still eject and unplug before exiting. */
+    /* Silence alone is never a trigger: require F2 or remote eject+CSW. */
     if (recent_io && rtos_get_time() - last_io_ms < 1000u) return false;
     if (bk_usb_close() != BK_OK) return false;
     registered = false;

@@ -1,0 +1,5 @@
+# Optional for a trusted development workstation with systemd-logind.
+# Scope access to the control interface and the whole disk of MSC LUN 0 only.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0002", ATTRS{manufacturer}=="AtomCam", ATTRS{product}=="AtomCam Control", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNELS=="*:*:*:0", ENV{.ATOMCAM_LUN0}="1"
+ENV{.ATOMCAM_LUN0}=="1", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ATTRS{manufacturer}=="AtomCam", ATTRS{product}=="Storage", TAG+="uaccess"
