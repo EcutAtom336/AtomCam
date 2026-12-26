@@ -16,6 +16,9 @@
 #include "usb_storage.h"
 #include "lcd_display.h"
 #include "storage.h"
+#include "storage_bench.h"
+
+#define BOOT_TOOLS "F3: NAND test  F4: TF test  F5: USB"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
@@ -146,7 +149,8 @@ static const char *tf_result_text(atomcam_tf_boot_status_t status)
 static void boot_key_event(lv_event_t *event)
 {
     uint32_t key = lv_event_get_key(event);
-    if (frame_dirty || (key != ATOMCAM_LV_KEY_SHUTTER && key != LV_KEY_RIGHT && key != LV_KEY_LEFT)) return;
+    if (frame_dirty || (key != ATOMCAM_LV_KEY_SHUTTER && key != LV_KEY_RIGHT && key != LV_KEY_LEFT &&
+                        key != LV_KEY_UP && key != LV_KEY_DOWN)) return;
     uint32_t *pending = lv_event_get_user_data(event);
     *pending = key;
     /* The press that dismisses diagnostics must not also act on Home. */
@@ -206,9 +210,10 @@ static void ui_task(beken_thread_arg_t arg)
     bool app_ready = bsp_storage_init() == 0;
     uint32_t pending = 0;
     unsigned usb_luns = 0;
+    int bench_drive = -1, bench_pass = 0;
     lv_indev_t *keypad = atomcam_keypad_create();
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
-    lv_obj_t *usb_hint = boot_label(boot, app_ready && boot_group ? "F5: USB storage" : "", 166);
+    lv_obj_t *usb_hint = boot_label(boot, app_ready && boot_group ? BOOT_TOOLS : "", 166);
     boot_result(keys, "Keypad", boot_group ? "Ready" : "Unavailable", boot_group != NULL);
     if (boot_group) {
         lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
@@ -230,7 +235,38 @@ static void ui_task(beken_thread_arg_t arg)
         uint32_t delay = lv_timer_handler();
         uint32_t key = pending;
         pending = 0;
-        if (usb_luns && key == LV_KEY_LEFT) {
+        if (bench_pass) {
+            if (key == LV_KEY_LEFT) storage_bench_cancel();
+            int current = storage_bench_status();
+            if (current != bench_pass) {
+                if (current > 0) {
+                    lv_label_set_text_fmt(usb_hint, "%s I/O test %d/%d", bench_drive ? "TF" : "NAND",
+                                          current, BENCH_PASSES);
+                    bench_pass = current;
+                } else {
+                    lv_label_set_text(usb_hint, BOOT_TOOLS);
+                    lv_label_set_text(prompt, current == BENCH_DONE ? "Done. See UART. Shutter: Home" :
+                        current == BENCH_CANCELLED ? "Cancelled. Shutter: Home" : "Failed. See UART. Shutter: Home");
+                    bench_drive = -1;
+                    bench_pass = 0;
+                }
+            }
+        } else if (bench_drive >= 0) {
+            if (key == LV_KEY_LEFT) {
+                bench_drive = -1;
+                lv_label_set_text(usb_hint, BOOT_TOOLS);
+                lv_label_set_text(prompt, "Press shutter to enter Home");
+            } else if (key == ATOMCAM_LV_KEY_SHUTTER) {
+                storage_bench_start((unsigned)bench_drive);
+                bench_pass = BENCH_PASSES + 1; /* Force first status refresh, even on start failure. */
+                lv_label_set_text(usb_hint, "Starting I/O test...");
+                lv_label_set_text(prompt, "F2: Stop. Do not remove card");
+            }
+        } else if (!usb_luns && app_ready && (key == LV_KEY_UP || key == LV_KEY_DOWN)) {
+            bench_drive = key == LV_KEY_DOWN;
+            lv_label_set_text(usb_hint, bench_drive ? "Write 32 MiB to TF card?" : "Write 32 MiB to SD NAND?");
+            lv_label_set_text(prompt, "Shutter: Start   F2: Cancel");
+        } else if (usb_luns && key == LV_KEY_LEFT) {
             if (atomcam_usb_stop()) {
                 storage = atomcam_storage_usb_end(usb_luns);
                 usb_luns = 0;
@@ -239,7 +275,7 @@ static void ui_task(beken_thread_arg_t arg)
                                     app_ready, storage.internal_clock_hz);
                 boot_storage_result(tf, "TF card", tf_result_text(storage.tf),
                                     storage.tf == ATOMCAM_TF_MOUNTED, storage.tf_clock_hz);
-                lv_label_set_text(usb_hint, app_ready ? "F5: USB storage" : "");
+                lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
                 lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
                 BK_LOGI(TAG, "USB storage stopped\r\n");
             } else {
@@ -275,7 +311,7 @@ static void ui_task(beken_thread_arg_t arg)
                 boot_storage_result(nand, "SD NAND", app_ready ? "Mounted" : "Mount failed",
                                     app_ready, storage.internal_clock_hz);
                 lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
-                lv_label_set_text(usb_hint, app_ready ? "F5: USB storage" : "");
+                lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
                 continue; /* Require a new key press to dismiss the check. */
             }
             lv_indev_set_group(keypad, NULL);
