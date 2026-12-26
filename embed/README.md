@@ -120,6 +120,22 @@ AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和
 
 上板测试无卡开机后运行中插入、拔出、再次插入已知正常的 FAT32 或 exFAT TF 卡，核对 `1:` 的挂载/卸载日志和 `0:` 不受影响；再用有备份的测试介质验证读写及重新插入后回读。U5 网表为 ABA，当前协议按同系列 ABB 资料适配，请核对实装。若 U5 CMD0 无响应，测 2.8 V 供电及 GPIO2–5 波形并完整断电重试；若 U6 始终报缺卡，检查 GPIO8 极性和卡座电源。
 
+## USB 移动存储（开机手动进入）
+
+- 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。正常按快门进入 Home 不会启动 USB；从 Home 进入传输模式需要重启。
+- 只导出已挂载的板载 SD NAND（LUN 0）和进入时已挂载的 TF（可选 LUN 1），不导出启动 NOR。**两个盘都可写**，包括 `0:/app_config.txt`；首次测试先备份，不要接受电脑的格式化提示。盘符和卷标由电脑及文件系统决定。
+- 在电脑上安全弹出全部磁盘，拔线后按 **F2（左）** 结束 USB，确认重新挂载成功，再按快门进入 Home。拔线不会自动退出，不能用 F2 代替电脑安全弹出。传输时不要拔卡、换卡或断电；换 TF 请先退出再重新进入。TF 拔出一旦被采样就会锁定为无介质，直到退出。
+- `ap/usb_storage.c` 使用 SDK CherryUSB Device 核心，自行处理 MSC Bulk-Only/SCSI（SDK 自带 `CONFIG_USBD_MSC` 示例硬编码 SDIO，必须保持关闭）。USB 中断向队列发事件，开机 UI 任务在应用启动前独占存储锁，卸载 FatFs，处理扇区读写，退出时关闭 USB、同步并重挂。没有 Host 供电控制，不操作 F1。当前 VID/PID 和固定序列号仅用于开发，量产前需更换。
+- 主机模拟测试（仓库根目录，`sdk` 指向下文所述 SDK）：
+
+```sh
+sdk=../armino/bk_avdk_smp
+cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
+  -isystem "$sdk/ap/include" embed/tests/usb_storage_test.c -o /tmp/atomcam-usb-test && /tmp/atomcam-usb-test
+```
+
+实板验收：分别无卡和带卡启动，确认枚举出一个和两个磁盘、容量正确；在两盘分别复制不同的测试文件，安全退出后重进并比对文件内容，再退出拍照并验证相册。检查仅接充电器按快门仍能进 Home，以及多次 F5/F2 循环。
+
 ## 本机编译
 
 本次使用 `/home/zhujiatao/my_proj/armino/bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=...` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：

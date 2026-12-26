@@ -1023,6 +1023,42 @@ void atomcam_storage_log_status(void)
             (unsigned)tf_removed, (unsigned)volumes[DISK_TF].id);
 }
 
+unsigned atomcam_storage_usb_begin(void)
+{
+    if (!atomcam_storage_acquire()) return 0;
+    if (atomcam_storage_volume(DISK_NAND, NULL) != ATOMCAM_VOLUME_MOUNTED ||
+        disk_ioctl(DISK_NAND, CTRL_SYNC, NULL) != RES_OK) {
+        atomcam_storage_release();
+        return 0;
+    }
+    bool tf = atomcam_storage_volume(DISK_TF, NULL) == ATOMCAM_VOLUME_MOUNTED &&
+              disk_ioctl(DISK_TF, CTRL_SYNC, NULL) == RES_OK;
+    if (tf) (void)f_mount(NULL, ATOMCAM_STORAGE_EXTERNAL, 0);
+    (void)f_mount(NULL, ATOMCAM_STORAGE_INTERNAL, 0);
+    /* Keep the physical devices alive; tf_monitor uses try_acquire. */
+    return tf ? 2 : 1;
+}
+
+atomcam_storage_boot_result_t atomcam_storage_usb_end(unsigned luns)
+{
+    atomcam_storage_boot_result_t result = {.internal_clock_hz = data_clock_hz[DISK_NAND]};
+    result.internal_mounted = disk_ioctl(DISK_NAND, CTRL_SYNC, NULL) == RES_OK &&
+                              mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL) == FR_OK;
+    if (luns == 2) {
+        if (disk_ioctl(DISK_TF, CTRL_SYNC, NULL) != RES_OK)
+            BK_LOGW(TAG, "USB TF sync failed or card removed\r\n");
+        tf_unmount();
+        result.tf = tf_present() ? tf_mount() : ATOMCAM_TF_NOT_INSERTED;
+    } else if (atomcam_storage_volume(DISK_TF, NULL) == ATOMCAM_VOLUME_MOUNTED) {
+        result.tf = ATOMCAM_TF_MOUNTED;
+    } else {
+        result.tf = tf_detect_ready && tf_present() ? ATOMCAM_TF_MOUNT_FAILED : ATOMCAM_TF_NOT_INSERTED;
+    }
+    result.tf_clock_hz = data_clock_hz[DISK_TF];
+    atomcam_storage_release();
+    return result;
+}
+
 static void tf_monitor(void *arg)
 {
     (void)arg;

@@ -52,6 +52,11 @@ bool atomcam_tf_format_request(uint32_t token);
  * context only; may block). Release it only after successful acquire.
  * A TF removal invalidates open handles; reopen files after reinsertion. */
 bool atomcam_storage_acquire(void);
+
+/* Boot UI only. A nonzero LUN count leaves the disk mutex held until
+ * the same task stops USB and calls usb_end. No open files are allowed. */
+unsigned atomcam_storage_usb_begin(void);
+atomcam_storage_boot_result_t atomcam_storage_usb_end(unsigned luns);
 bool atomcam_storage_try_acquire(void);
 /* Arm a cooperative I/O deadline while holding the lock; release clears it.
  * An already-running sector transfer finishes or hits its driver timeout. */
