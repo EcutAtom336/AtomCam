@@ -1,4 +1,5 @@
 #include <string.h>
+#include "app_font.h"
 #include <components/system.h>
 #include <components/avdk_utils/avdk_error.h>
 #include <os/mem.h>
@@ -29,7 +30,7 @@
 #include "storage.h"
 #include "storage_bench.h"
 
-#define BOOT_TOOLS "F3: NAND test  F4: TF test  F5: USB"
+#define BOOT_TOOLS "F3: 测试 NAND  F4: 测试 TF  F5: USB"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
@@ -62,16 +63,16 @@ static void enter_sleep(void)
     sleep_requested = false;
     atomcam_photo_drain();
     if (!configure_sleep_pins()) {
-        status_bar_set_title("Sleep failed - GPIO setup");
+        status_bar_set_title("休眠失败：GPIO");
         return;
     }
     if (!atomcam_storage_sleep_begin()) {
-        status_bar_set_title("Sleep failed - check storage");
+        status_bar_set_title("请检查存储设备");
         return;
     }
     if (!usb_control_sleep_close()) {
         atomcam_storage_release();
-        status_bar_set_title("USB busy - retry sleep");
+        status_bar_set_title("USB 忙，稍后休眠");
         return;
     }
 
@@ -162,8 +163,8 @@ static void present_frame(void)
 static void ota_progress(void *ctx, unsigned percent)
 {
     lv_obj_t *prompt = ctx;
-    if (percent == 100) lv_label_set_text(prompt, "100% Rebooting. Keep power on!");
-    else lv_label_set_text_fmt(prompt, "OTA %u%%. Keep power on!", percent);
+    if (percent == 100) lv_label_set_text(prompt, "100% 正在重启，请勿断电");
+    else lv_label_set_text_fmt(prompt, "OTA %u%% 请勿断电", percent);
     lv_refr_now(lv_obj_get_display(prompt));
     present_frame();
 }
@@ -208,12 +209,12 @@ static void boot_storage_result(lv_obj_t *label, const char *device, const char 
 static const char *tf_result_text(atomcam_tf_boot_status_t status)
 {
     switch (status) {
-    case ATOMCAM_TF_NOT_INSERTED:     return "Not inserted";
-    case ATOMCAM_TF_MOUNTED:          return "Mounted";
-    case ATOMCAM_TF_MOUNT_FAILED:     return "Mount failed";
-    case ATOMCAM_TF_NEEDS_FORMAT:     return "Needs format";
-    case ATOMCAM_TF_DETECT_UNSTABLE:  return "Detect unstable";
-    default:                        return "Unavailable";
+    case ATOMCAM_TF_NOT_INSERTED:     return "未插入";
+    case ATOMCAM_TF_MOUNTED:          return "已挂载";
+    case ATOMCAM_TF_MOUNT_FAILED:     return "挂载失败";
+    case ATOMCAM_TF_NEEDS_FORMAT:     return "需要格式化";
+    case ATOMCAM_TF_DETECT_UNSTABLE:  return "检测不稳定";
+    default:                        return "不可用";
     }
 }
 
@@ -256,15 +257,16 @@ static void ui_task(beken_thread_arg_t arg)
     lv_display_set_flush_cb(display, lvgl_flush);
 
     lv_obj_t *boot = lv_display_get_screen_active(display);
+    lv_obj_set_style_text_font(boot, APP_FONT_SMALL, 0);
     lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(boot, lv_color_hex(0x1a1a1a), 0);
-    boot_label(boot, "AtomCam | Hardware check", 16);
+    boot_label(boot, "AtomCam | 硬件检测", 16);
     boot_result(boot_label(boot, "", 48), "LCD", "OK", true);
-    lv_obj_t *camera = boot_label(boot, "GC2145: Checking...", 72);
-    lv_obj_t *nand = boot_label(boot, "SD NAND: Checking...", 96);
-    lv_obj_t *tf = boot_label(boot, "TF card: Checking...", 120);
-    lv_obj_t *keys = boot_label(boot, "Keypad: Checking...", 144);
-    lv_obj_t *prompt = boot_label(boot, "Checking hardware...", 190);
+    lv_obj_t *camera = boot_label(boot, "GC2145: 检测中...", 72);
+    lv_obj_t *nand = boot_label(boot, "SD NAND: 检测中...", 96);
+    lv_obj_t *tf = boot_label(boot, "TF 卡: 检测中...", 120);
+    lv_obj_t *keys = boot_label(boot, "按键: 检测中...", 144);
+    lv_obj_t *prompt = boot_label(boot, "正在检测硬件...", 190);
     lv_obj_t *build = boot_label(boot, ATOMCAM_BUILD_ID, 0);
     lv_obj_set_style_text_color(build, lv_color_hex(0xaab4c0), 0);
     lv_obj_align(build, LV_ALIGN_BOTTOM_MID, 0, -5);
@@ -274,13 +276,13 @@ static void ui_task(beken_thread_arg_t arg)
 
     bool camera_ok = atomcam_gc2145_boot() == BK_OK;
     atomcam_gc2145_shutdown(); /* The viewfinder worker powers it back up on demand. */
-    boot_result(camera, "GC2145", camera_ok ? "OK" : "Init failed", camera_ok);
+    boot_result(camera, "GC2145", camera_ok ? "OK" : "初始化失败", camera_ok);
     lv_refr_now(display);
     present_frame();
     atomcam_storage_boot_result_t storage = atomcam_storage_boot();
-    boot_storage_result(nand, "SD NAND", storage.internal_mounted ? "Mounted" : "Mount failed",
+    boot_storage_result(nand, "SD NAND", storage.internal_mounted ? "已挂载" : "挂载失败",
                         storage.internal_mounted, storage.internal_clock_hz);
-    boot_storage_result(tf, "TF card", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED,
+    boot_storage_result(tf, "TF 卡", tf_result_text(storage.tf), storage.tf == ATOMCAM_TF_MOUNTED,
                         storage.tf_clock_hz);
 
     bool app_ready = bsp_storage_init() == 0;
@@ -292,17 +294,17 @@ static void ui_task(beken_thread_arg_t arg)
     lv_indev_t *keypad = atomcam_keypad_create();
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
     lv_obj_t *usb_hint = boot_label(boot, app_ready && boot_group ? BOOT_TOOLS : "", 166);
-    boot_result(keys, "Keypad", boot_group ? "Ready" : "Unavailable", boot_group != NULL);
+    boot_result(keys, "按键", boot_group ? "就绪" : "不可用", boot_group != NULL);
     if (boot_group) {
         lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
         lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &pending);
         lv_group_add_obj(boot_group, boot);
         lv_indev_set_group(keypad, boot_group);
-        lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
+        lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
     } else {
         if (keypad) lv_indev_delete(keypad);
         keypad = NULL;
-        lv_label_set_text(prompt, "Cannot continue: shutter unavailable");
+        lv_label_set_text(prompt, "快门不可用，无法继续");
         BK_LOGW(TAG, "Boot confirmation requires keypad input\r\n");
     }
     lv_refr_now(display);
@@ -330,13 +332,13 @@ static void ui_task(beken_thread_arg_t arg)
             int current = storage_bench_status();
             if (current != bench_pass) {
                 if (current > 0) {
-                    lv_label_set_text_fmt(usb_hint, "%s I/O test %d/%d", bench_drive ? "TF" : "NAND",
+                    lv_label_set_text_fmt(usb_hint, "%s 读写测试 %d/%d", bench_drive ? "TF" : "NAND",
                                           current, BENCH_PASSES);
                     bench_pass = current;
                 } else {
                     lv_label_set_text(usb_hint, BOOT_TOOLS);
-                    lv_label_set_text(prompt, current == BENCH_DONE ? "Done. See UART. Shutter: Home" :
-                        current == BENCH_CANCELLED ? "Cancelled. Shutter: Home" : "Failed. See UART. Shutter: Home");
+                    lv_label_set_text(prompt, current == BENCH_DONE ? "完成，查看串口，快门返回主页" :
+                        current == BENCH_CANCELLED ? "已取消，快门返回主页" : "失败，查看串口，快门返回主页");
                     bench_drive = -1;
                     bench_pass = 0;
                 }
@@ -345,28 +347,28 @@ static void ui_task(beken_thread_arg_t arg)
             if (key == LV_KEY_LEFT) {
                 bench_drive = -1;
                 lv_label_set_text(usb_hint, BOOT_TOOLS);
-                lv_label_set_text(prompt, "Press shutter to enter Home");
+                lv_label_set_text(prompt, "按快门进入主页");
             } else if (key == ATOMCAM_LV_KEY_SHUTTER) {
                 storage_bench_start((unsigned)bench_drive);
                 bench_pass = BENCH_PASSES + 1; /* Force first status refresh, even on start failure. */
-                lv_label_set_text(usb_hint, "Starting I/O test...");
-                lv_label_set_text(prompt, "F2: Stop. Do not remove card");
+                lv_label_set_text(usb_hint, "正在启动读写测试...");
+                lv_label_set_text(prompt, "F2: 停止，请勿拔卡");
             }
         } else if (!usb_luns && app_ready && (key == LV_KEY_UP || key == LV_KEY_DOWN)) {
             bench_drive = key == LV_KEY_DOWN;
-            lv_label_set_text(usb_hint, bench_drive ? "Write 32 MiB to TF card?" : "Write 32 MiB to SD NAND?");
-            lv_label_set_text(prompt, "Shutter: Start   F2: Cancel");
+            lv_label_set_text(usb_hint, bench_drive ? "向 TF 卡写入 32 MiB？" : "向 SD NAND 写入 32 MiB？");
+            lv_label_set_text(prompt, "快门: 开始   F2: 取消");
         } else if (usb_luns && (key == LV_KEY_LEFT || ejected)) {
             if (atomcam_usb_stop()) {
                 storage = atomcam_storage_usb_end(usb_luns);
                 usb_luns = 0;
                 app_ready = storage.internal_mounted && bsp_storage_init() == 0;
-                boot_storage_result(nand, "SD NAND", app_ready ? "Mounted" : "Mount failed",
+                boot_storage_result(nand, "SD NAND", app_ready ? "已挂载" : "挂载失败",
                                     app_ready, storage.internal_clock_hz);
-                boot_storage_result(tf, "TF card", tf_result_text(storage.tf),
+                boot_storage_result(tf, "TF 卡", tf_result_text(storage.tf),
                                     storage.tf == ATOMCAM_TF_MOUNTED, storage.tf_clock_hz);
                 lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
-                lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
+                lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
                 BK_LOGI(TAG, "USB storage stopped\r\n");
                 char target[UPDATE_ID_SIZE];
                 bool scan = !handoff && (!remote || (session.mode == USB_REMOTE_OTA && ejected));
@@ -378,7 +380,7 @@ static void ui_task(beken_thread_arg_t arg)
                 session.mode = USB_LOCAL;
                 if (status == UPDATE_READY) {
                     lv_label_set_text_fmt(usb_hint, "To: %s", target);
-                    lv_label_set_text(prompt, "Checking OTA. Keep power on!");
+                    lv_label_set_text(prompt, "正在检查更新，请勿断电");
                     lv_refr_now(display);
                     present_frame();
                     if (update_install(target, ota_progress, prompt)) {
@@ -387,15 +389,15 @@ static void ui_task(beken_thread_arg_t arg)
                         for (;;) rtos_delay_milliseconds(1000);
                     }
                     lv_label_set_text(usb_hint, BOOT_TOOLS);
-                    lv_label_set_text(prompt, "Update failed. See UART");
+                    lv_label_set_text(prompt, "更新失败，请查看串口");
                 } else if (status == UPDATE_SAME) {
-                    lv_label_set_text(prompt, "Already installed. Shutter: Home");
+                    lv_label_set_text(prompt, "已安装，按快门进入主页");
                 } else if (status == UPDATE_ERROR) {
-                    lv_label_set_text(prompt, "Check update files. See UART");
+                    lv_label_set_text(prompt, "请检查更新文件和串口日志");
                 }
                 usb_control_open();
             } else if (!ejected) {
-                lv_label_set_text(prompt, "USB busy. Wait, then retry F2");
+                lv_label_set_text(prompt, "USB 忙，稍后按 F2 重试");
             }
         } else if (!usb_luns && app_ready && key == LV_KEY_RIGHT) {
             usb_luns = usb_control_close() ? atomcam_storage_usb_begin() : 0;
@@ -403,11 +405,11 @@ static void ui_task(beken_thread_arg_t arg)
             unsigned exported = remote ? 1u : usb_luns;
             if (usb_luns && atomcam_usb_start(exported)) {
                 BK_LOGI(TAG, "USB storage started: %u LUN(s), mode=%u\r\n", exported, session.mode);
-                lv_label_set_text(nand, "SD NAND: USB storage");
-                lv_label_set_text(tf, exported == 2 ? "TF card: USB storage" : "TF card: Not shared");
-                lv_label_set_text(usb_hint, remote ? "Remote USB: eject on PC" : "Eject disks on PC, then unplug");
-                lv_label_set_text(prompt, !remote ? "F2: Exit & auto-update" :
-                                  session.mode == USB_REMOTE_OTA ? "OTA: keep power on!" : "Storage only");
+                lv_label_set_text(nand, "SD NAND: USB 存储");
+                lv_label_set_text(tf, exported == 2 ? "TF 卡: USB 存储" : "TF 卡: 未共享");
+                lv_label_set_text(usb_hint, remote ? "远程 USB：请在电脑上弹出" : "请在电脑上弹出磁盘后拔线");
+                lv_label_set_text(prompt, !remote ? "F2: 退出并自动更新" :
+                                  session.mode == USB_REMOTE_OTA ? "OTA: 请勿断电" : "仅存储");
             } else {
                 if (usb_luns) {
                     storage = atomcam_storage_usb_end(usb_luns);
@@ -415,22 +417,22 @@ static void ui_task(beken_thread_arg_t arg)
                     usb_luns = 0;
                 }
                 session.mode = USB_LOCAL;
-                lv_label_set_text(usb_hint, app_ready ? "USB failed. F5: retry" : "");
+                lv_label_set_text(usb_hint, app_ready ? "USB 失败，按 F5 重试" : "");
                 if (!app_ready) {
-                    boot_result(nand, "SD NAND", "Mount failed", false);
-                    lv_label_set_text(prompt, "Press shutter to retry SD NAND");
+                    boot_result(nand, "SD NAND", "挂载失败", false);
+                    lv_label_set_text(prompt, "按快门重试 SD NAND");
                 }
             }
         } else if (!usb_luns && key == ATOMCAM_LV_KEY_SHUTTER) {
             if (!app_ready) {
-                lv_label_set_text(prompt, "Retrying SD NAND...");
+                lv_label_set_text(prompt, "正在重试 SD NAND...");
                 lv_refr_now(display);
                 present_frame();
                 app_ready = atomcam_storage_retry_internal(&storage.internal_clock_hz) &&
                             bsp_storage_init() == 0;
-                boot_storage_result(nand, "SD NAND", app_ready ? "Mounted" : "Mount failed",
+                boot_storage_result(nand, "SD NAND", app_ready ? "已挂载" : "挂载失败",
                                     app_ready, storage.internal_clock_hz);
-                lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
+                lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
                 lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
                 continue; /* Require a new key press to dismiss the check. */
             }

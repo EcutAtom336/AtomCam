@@ -1,4 +1,5 @@
 #include "text_input_ui.h"
+#include "app_font.h"
 #include <lvgl.h>
 
 #include <ctype.h>
@@ -68,7 +69,7 @@ bool text_input_ui_show(int32_t width, int32_t height, const char *title,
     done_cb = callback;
     done_data = user_data;
     previous_screen = lv_screen_active();
-    screen = lv_obj_create(NULL);
+    screen = app_screen_create();
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x181818), 0);
     lv_obj_set_style_text_color(screen, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_pad_all(screen, 0, 0);
@@ -86,8 +87,8 @@ bool text_input_ui_show(int32_t width, int32_t height, const char *title,
     update_value();
 
     lv_obj_t *help = lv_label_create(screen);
-    lv_label_set_text(help, "Enter: select  Hold: done  Shutter: clear");
-    lv_obj_set_style_text_font(help, &lv_font_montserrat_12, 0);
+    lv_label_set_text(help, "确定选择  长按完成  快门清空");
+    lv_obj_set_style_text_font(help, APP_FONT_CAPTION, 0);
     lv_label_set_long_mode(help, LV_LABEL_LONG_DOT);
     lv_obj_set_width(help, width - 12);
     lv_obj_set_pos(help, 6, height - 17);
@@ -106,7 +107,7 @@ bool text_input_ui_show(int32_t width, int32_t height, const char *title,
         lv_obj_set_style_outline_color(button, lv_color_hex(0xffdd00), 0);
         lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         key_labels[i] = lv_label_create(button);
-        lv_obj_set_style_text_font(key_labels[i], &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(key_labels[i], APP_FONT_CAPTION, 0);
         lv_obj_center(key_labels[i]);
     }
     update_keys();

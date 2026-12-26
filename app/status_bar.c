@@ -1,4 +1,5 @@
 #include "status_bar.h"
+#include "app_font.h"
 #if !defined(ATOMCAM_LCD_ONLY) && !defined(ATOMCAM_EMBEDDED)
 #include "app_config.h"
 #include "wifi_simulator.h"
@@ -77,12 +78,12 @@ void status_bar_create(lv_obj_t * parent, int32_t width)
         } else {
             time_label = lv_label_create(bar);
             lv_obj_set_style_text_color(time_label, lv_color_hex(0xffffff), 0);
-            lv_obj_set_style_text_font(time_label, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_font(time_label, APP_FONT_SMALL, 0);
         }
 
         title_label = lv_label_create(bar);
         lv_obj_set_style_text_color(title_label, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(title_label, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(title_label, APP_FONT_SMALL, 0);
         if(display_only) return;
 
         lv_obj_t * right = lv_obj_create(bar);
@@ -95,11 +96,11 @@ void status_bar_create(lv_obj_t * parent, int32_t width)
         wifi_indicator = lv_label_create(right);
         lv_label_set_text(wifi_indicator, LV_SYMBOL_WIFI);
         lv_obj_set_style_text_color(wifi_indicator, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(wifi_indicator, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(wifi_indicator, APP_FONT_SMALL, 0);
 
         battery_label = lv_label_create(right);
         lv_obj_set_style_text_color(battery_label, lv_color_hex(0x00ff00), 0);
-        lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(battery_label, APP_FONT_SMALL, 0);
     }
     status_bar_update();
 }

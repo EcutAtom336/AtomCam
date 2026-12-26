@@ -1,4 +1,5 @@
 #include <lvgl.h>
+#include "app_font.h"
 #include "main_ui.h"
 #include "status_bar.h"
 
@@ -9,11 +10,11 @@ typedef struct {
 } feature_item_t;
 
 static const feature_item_t feature_items[] = {
-    { LV_SYMBOL_IMAGE,  "Gallery", MAIN_UI_FEATURE_GALLERY  },
-    { LV_SYMBOL_SETTINGS, "Settings",  MAIN_UI_FEATURE_SETTINGS },
-    { LV_SYMBOL_IMAGE,   "Camera", MAIN_UI_FEATURE_CAMERA },
-    { LV_SYMBOL_AUDIO,   "Player", MAIN_UI_FEATURE_PLAYER },
-    { LV_SYMBOL_DIRECTORY, "Files", MAIN_UI_FEATURE_FILES },
+    { LV_SYMBOL_IMAGE,  "相册", MAIN_UI_FEATURE_GALLERY  },
+    { LV_SYMBOL_SETTINGS, "设置",  MAIN_UI_FEATURE_SETTINGS },
+    { LV_SYMBOL_IMAGE,   "相机", MAIN_UI_FEATURE_CAMERA },
+    { LV_SYMBOL_AUDIO,   "播放器", MAIN_UI_FEATURE_PLAYER },
+    { LV_SYMBOL_DIRECTORY, "文件", MAIN_UI_FEATURE_FILES },
 };
 
 #define ITEM_COUNT (sizeof(feature_items) / sizeof(feature_items[0]))
@@ -48,7 +49,7 @@ static void set_focused(lv_obj_t * obj)
     if(focused_obj) update_focus_style(focused_obj, false);
     focused_obj = obj;
     if(focused_obj) {
-        if(main_ui_is_visible()) status_bar_set_title("Home");
+        if(main_ui_is_visible()) status_bar_set_title("主页");
         update_focus_style(focused_obj, true);
         lv_obj_scroll_to_view(focused_obj, LV_ANIM_OFF);
     }
@@ -73,7 +74,7 @@ void main_ui_create(int32_t width, int32_t height, bool lcd_only)
     cols = width < 220 ? 2 : width < 300 ? 3 : 4;
     display_only = lcd_only;
 
-    main_scr = lv_obj_create(NULL);
+    main_scr = app_screen_create();
     lv_obj_set_style_bg_color(main_scr, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_pad_all(main_scr, 0, 0);
 
@@ -108,12 +109,12 @@ void main_ui_create(int32_t width, int32_t height, bool lcd_only)
         lv_obj_t * icon = lv_label_create(card);
         lv_label_set_text(icon, feature_items[i].symbol);
         lv_obj_set_style_text_color(icon, lv_color_hex(display_only ? 0x888888 : 0xffffff), 0);
-        lv_obj_set_style_text_font(icon, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(icon, APP_FONT_ICON, 0);
 
         lv_obj_t * lbl = lv_label_create(card);
         lv_label_set_text(lbl, feature_items[i].label);
         lv_obj_set_style_text_color(lbl, lv_color_hex(display_only ? 0x888888 : 0xcccccc), 0);
-        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(lbl, APP_FONT_SMALL, 0);
 
         if(display_only) {
             lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
@@ -145,7 +146,7 @@ void main_ui_show(void)
     if(lv_scr_act() != main_scr) prev_scr = lv_scr_act();
     status_bar_create(main_scr, scr_width);
     status_bar_set_visible(true);
-    status_bar_set_title(display_only ? "Home  |  LCD only" : "Home");
+    status_bar_set_title(display_only ? "主页 | 仅显示" : "主页");
     status_bar_update();
     lv_scr_load(main_scr);
     if(!focused_obj) {

@@ -87,7 +87,7 @@ static uint32_t player_direction_started;
 static void player_refresh(void)
 {
     const char * name = player_count ? strrchr(player_paths[player_index], '/') : NULL;
-    player_ui_set_track(player_count ? (name ? name + 1 : player_paths[player_index]) : "No audio files",
+    player_ui_set_track(player_count ? (name ? name + 1 : player_paths[player_index]) : "暂无音频文件",
                         app_config.volume, player_playing);
     double position = 0, duration = 0;
     (void)bsp_audio_get_progress(&position, &duration);
@@ -208,7 +208,7 @@ static void camera_return_home(void)
     main_ui_update_status_bar();
     main_ui_show();
 #ifdef ATOMCAM_EMBEDDED
-    if(photo_saving) status_bar_set_title("Home | Saving photo");
+    if(photo_saving) status_bar_set_title("主页 | 正在保存");
 #endif
 }
 
@@ -232,7 +232,7 @@ static void shutter_long_press_cb(lv_timer_t * timer)
     lv_timer_pause(shutter_timer);
 #ifdef ATOMCAM_EMBEDDED
     if(home_shutter_pending) {
-        status_bar_set_title("Release shutter to sleep");
+        status_bar_set_title("松开快门休眠");
         return;
     }
 #endif
@@ -260,13 +260,13 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                 camera_ui_show_status(result > 0 ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_CLOSE " Save failed",
                                       lv_color_hex(result > 0 ? 0x00ff00 : 0xff6060));
             } else if(main_ui_is_visible()) {
-                status_bar_set_title(result > 0 ? "Home | Photo saved" : "Home | Save failed");
+                status_bar_set_title(result > 0 ? "主页 | 已保存" : "主页 | 保存失败");
             }
         } else {
             if(!photo_slow && lv_tick_elaps(photo_started_at) >= 5000) {
                 photo_slow = true;
-                if(camera_active) camera_ui_show_status("Storage slow - hold shutter to exit", lv_color_hex(0xffd580));
-                else if(main_ui_is_visible()) status_bar_set_title("Home | Storage still busy");
+                if(camera_active) camera_ui_show_status("存储较慢，长按快门退出", lv_color_hex(0xffd580));
+                else if(main_ui_is_visible()) status_bar_set_title("主页 | 存储忙");
             }
             /* The camera worker resumes DVP independently of the file write. */
         }
@@ -276,11 +276,11 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 #ifdef ATOMCAM_EMBEDDED
     if(photo_requested && lv_tick_elaps(photo_requested_at) >= CAMERA_FRAME_TIMEOUT_MS) {
         photo_requested = false;
-        camera_ui_show_status("No camera frame", lv_color_hex(0xff6060));
+        camera_ui_show_status("暂无画面", lv_color_hex(0xff6060));
     }
     if(preview_waiting && lv_tick_elaps(preview_started_at) >= CAMERA_FRAME_TIMEOUT_MS) {
         preview_waiting = false;
-        camera_ui_show_status("No camera frame", lv_color_hex(0xff6060));
+        camera_ui_show_status("暂无画面", lv_color_hex(0xff6060));
     }
 #endif
 #ifndef ATOMCAM_NO_VIDEO
@@ -382,7 +382,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
             photo_started_at = lv_tick_get();
             photo_slow = false;
             photo_saving = atomcam_photo_submit(&frame);
-            camera_ui_show_status(photo_saving ? "Saving..." : "Save failed",
+            camera_ui_show_status(photo_saving ? "正在保存..." : "保存失败",
                                   lv_color_hex(photo_saving ? 0xffffff : 0xff6060));
         }
 #endif
@@ -479,7 +479,7 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
         case MAIN_UI_FEATURE_CAMERA:
 #ifdef ATOMCAM_EMBEDDED
             if(!camera_timer || !bsp_camera_is_ready()) {
-                status_bar_set_title("Camera | Unavailable");
+                status_bar_set_title("相机不可用");
                 break;
             }
 #endif
@@ -489,8 +489,8 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
             atomcam_photo_prepare();
             preview_waiting = true;
             preview_started_at = lv_tick_get();
-            camera_ui_show_status(photo_saving ? (photo_slow ? "Storage still busy" : "Saving...")
-                                               : "Starting camera...", lv_color_hex(0xffffff));
+            camera_ui_show_status(photo_saving ? (photo_slow ? "存储忙" : "正在保存...")
+                                               : "正在启动相机...", lv_color_hex(0xffffff));
 #endif
             break;
         case MAIN_UI_FEATURE_GALLERY:
@@ -500,7 +500,7 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
         case MAIN_UI_FEATURE_FILES:
 #ifdef ATOMCAM_EMBEDDED
             if(photo_saving) {
-                status_bar_set_title("Files | Storage busy");
+                status_bar_set_title("文件 | 存储忙");
                 break;
             }
 #endif
@@ -509,7 +509,7 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
             break;
         case MAIN_UI_FEATURE_PLAYER:
 #ifdef ATOMCAM_NO_PLAYER
-            status_bar_set_title("Player | Unavailable");
+            status_bar_set_title("播放器不可用");
 #else
             player_open();
 #endif
@@ -517,7 +517,7 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
         case MAIN_UI_FEATURE_SETTINGS:
 #ifdef ATOMCAM_EMBEDDED
             if(photo_saving) {
-                status_bar_set_title("Settings | Storage busy");
+                status_bar_set_title("设置 | 存储忙");
                 break;
             }
 #endif
@@ -607,7 +607,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
             if(lv_tick_elaps(shutter_pressed_at) < SHUTTER_LONG_PRESS_MS)
                 on_main_ui_feature(MAIN_UI_FEATURE_CAMERA, NULL);
             else if(photo_saving)
-                status_bar_set_title("Saving photo - retry sleep");
+                status_bar_set_title("保存中，稍后休眠");
             else
                 bsp_system_request_sleep();
         }

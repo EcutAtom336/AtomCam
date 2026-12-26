@@ -1,4 +1,5 @@
 #include <lvgl.h>
+#include "app_font.h"
 #include "gallery_ui.h"
 #include "photo_viewer_ui.h"
 #include "nav_util.h"
@@ -161,7 +162,7 @@ static void show_grid_message(const char * text)
     lv_label_set_text(label, text);
     lv_obj_set_style_text_color(label, lv_color_hex(0x888888), 0);
 #if LV_FONT_MONTSERRAT_20
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(label, APP_FONT_HEADING, 0);
 #endif
     lv_obj_center(label);
 }
@@ -171,13 +172,13 @@ static void update_title(void)
 #ifdef ATOMCAM_EMBEDDED
     if(photo_count > PAGE_SIZE) {
         char title[32];
-        lv_snprintf(title, sizeof(title), "Gallery %d/%d", page_first / PAGE_SIZE + 1,
+        lv_snprintf(title, sizeof(title), "相册 %d/%d", page_first / PAGE_SIZE + 1,
                     (photo_count + PAGE_SIZE - 1) / PAGE_SIZE);
         status_bar_set_title(title);
         return;
     }
 #endif
-    status_bar_set_title("Gallery");
+    status_bar_set_title("相册");
 }
 
 static void clear_page(void)
@@ -225,7 +226,7 @@ static void create_thumbnail(int slot, int tw, int th)
         lv_obj_set_style_pad_all(thumb, 0, 0);
         const char * label_text = video ? LV_SYMBOL_PLAY " VIDEO" : NULL;
 #ifdef ATOMCAM_EMBEDDED
-        if(!label_text) label_text = "Photo";
+        if(!label_text) label_text = "照片";
 #endif
         if(label_text) {
             lv_obj_t * label = lv_label_create(thumb);
@@ -312,9 +313,9 @@ static void finish_scan(int count, int index)
     } else {
         lv_obj_clean(grid_cont);
 #ifdef ATOMCAM_EMBEDDED
-        show_grid_message(count < 0 ? "Cannot read storage" : "No photos");
+        show_grid_message(count < 0 ? "无法读取存储设备" : "暂无照片");
 #else
-        show_grid_message("No photos");
+        show_grid_message("暂无照片");
 #endif
     }
 }
@@ -329,7 +330,7 @@ static void scan_photos(int index)
     }
     scanning = true;
     scan_focus = index;
-    show_grid_message("Loading gallery...");
+    show_grid_message("正在加载相册...");
     lv_timer_resume(media_timer);
     lv_timer_ready(media_timer);
 #else
@@ -412,13 +413,13 @@ void gallery_ui_create(int32_t width, int32_t height)
 {
     scr_width = width;
     scr_height = height;
-    gallery_scr = lv_obj_create(NULL);
+    gallery_scr = app_screen_create();
     lv_obj_set_style_bg_color(gallery_scr, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_bg_opa(gallery_scr, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(gallery_scr, 0, 0);
 
     status_bar_create(gallery_scr, width);
-    status_bar_set_title("Gallery");
+    status_bar_set_title("相册");
 
     grid_cont = lv_obj_create(gallery_scr);
     lv_obj_remove_style_all(grid_cont);

@@ -1,4 +1,5 @@
 #include "player_ui.h"
+#include "app_font.h"
 #include <lvgl.h>
 #include "status_bar.h"
 #include <math.h>
@@ -34,7 +35,7 @@ static void attach_status_bar(void)
         lv_obj_add_event_cb(owned_bar, bar_deleted, LV_EVENT_DELETE, NULL);
     }
     status_bar_set_visible(true);
-    status_bar_set_title("Player");
+    status_bar_set_title("播放器");
     status_bar_update();
 }
 
@@ -43,7 +44,7 @@ void player_ui_destroy(void)
     if(!screen) return;
     if(lv_scr_act() == screen) {
         lv_obj_t *target = previous_screen;
-        if(!target || target == screen || !lv_obj_is_valid(target)) target = lv_obj_create(NULL);
+        if(!target || target == screen || !lv_obj_is_valid(target)) target = app_screen_create();
         if(target) lv_scr_load(target);
         else return;
     }
@@ -69,7 +70,7 @@ void player_ui_create(int32_t width, int32_t height)
     player_ui_destroy();
     if(screen || width <= 0 || height <= STATUS_BAR_H) return;
     screen_width = width;
-    screen = lv_obj_create(NULL);
+    screen = app_screen_create();
     if(!screen) return;
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
@@ -90,13 +91,13 @@ void player_ui_create(int32_t width, int32_t height)
     lv_label_set_long_mode(track_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(track_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(track_label, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(track_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(track_label, APP_FONT_HEADING, 0);
     state_label = lv_label_create(player_page);
     lv_obj_set_style_text_color(state_label, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(state_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(state_label, APP_FONT_BODY, 0);
     volume_label = lv_label_create(player_page);
     lv_obj_set_style_text_color(volume_label, lv_color_hex(0xaaaaaa), 0);
-    lv_obj_set_style_text_font(volume_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(volume_label, APP_FONT_SMALL, 0);
 
     lv_obj_t *progress_area = lv_obj_create(player_page);
     lv_obj_remove_style_all(progress_area);
@@ -112,8 +113,8 @@ void player_ui_create(int32_t width, int32_t height)
     duration_label = lv_label_create(progress_area);
     lv_obj_set_style_text_color(position_label, lv_color_hex(0xaaaaaa), 0);
     lv_obj_set_style_text_color(duration_label, lv_color_hex(0xaaaaaa), 0);
-    lv_obj_set_style_text_font(position_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_font(duration_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(position_label, APP_FONT_SMALL, 0);
+    lv_obj_set_style_text_font(duration_label, APP_FONT_SMALL, 0);
     lv_obj_align(position_label, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_align(duration_label, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     player_ui_set_progress(0, 0);
@@ -143,9 +144,9 @@ void player_ui_set_track(const char *name, int volume, bool playing)
     if(!screen) return;
     if(volume < 0) volume = 0;
     if(volume > 100) volume = 100;
-    lv_label_set_text(track_label, name && *name ? name : "No track");
-    lv_label_set_text(state_label, playing ? LV_SYMBOL_PLAY " Playing" : LV_SYMBOL_PAUSE " Paused");
-    lv_label_set_text_fmt(volume_label, "Volume: %d%%", volume);
+    lv_label_set_text(track_label, name && *name ? name : "未选择曲目");
+    lv_label_set_text(state_label, playing ? LV_SYMBOL_PLAY " 播放中" : LV_SYMBOL_PAUSE " 已暂停");
+    lv_label_set_text_fmt(volume_label, "音量：%d%%", volume);
 }
 
 static void set_time_label(lv_obj_t *label, double seconds)
@@ -219,7 +220,7 @@ void player_ui_show_list(const char *const *names, size_t count, size_t selected
     }
     if(!list_count) {
         lv_obj_t *label = lv_label_create(list_page);
-        lv_label_set_text(label, "No audio files");
+        lv_label_set_text(label, "暂无音频文件");
         lv_obj_set_style_text_color(label, lv_color_hex(0x888888), 0);
     }
     lv_obj_add_flag(player_page, LV_OBJ_FLAG_HIDDEN);

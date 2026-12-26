@@ -1,4 +1,5 @@
 #include <lvgl.h>
+#include "app_font.h"
 #include "photo_viewer_ui.h"
 #include "bsp_storage.h"
 #ifdef ATOMCAM_EMBEDDED
@@ -83,7 +84,7 @@ static void video_tick(lv_timer_t * timer)
         lv_image_cache_drop(fs_buf);
         lv_obj_invalidate(fs_img);
     } else if(result == BSP_VIDEO_PLAYER_ERROR || result == BSP_VIDEO_PLAYER_EOF) {
-        if(result == BSP_VIDEO_PLAYER_ERROR && video_status) lv_label_set_text(video_status, "Video playback failed");
+        if(result == BSP_VIDEO_PLAYER_ERROR && video_status) lv_label_set_text(video_status, "视频播放失败");
         if(result == BSP_VIDEO_PLAYER_ERROR && video_timer) { lv_timer_delete(video_timer); video_timer = NULL; }
     }
     if(result != BSP_VIDEO_PLAYER_ERROR) update_video_status();
@@ -258,7 +259,7 @@ static void media_tick(lv_timer_t * timer)
     media_pending = false;
     if(media_op == GALLERY_MEDIA_DELETE) {
         if(result.status != 0) {
-            lv_label_set_text(dialog_label, "Delete failed.\nOK: Retry    Shutter: Cancel");
+            lv_label_set_text(dialog_label, "删除失败\n确定键重试    快门取消");
             return;
         }
         was_deleted = true;
@@ -269,7 +270,7 @@ static void media_tick(lv_timer_t * timer)
         show_image(photo_image);
         if(fs_label) lv_obj_move_foreground(fs_label);
     } else {
-        show_message("Photo unavailable");
+        show_message("无法打开照片");
     }
 }
 #endif
@@ -283,7 +284,7 @@ static void show_index(void)
     lv_obj_align(fs_label, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_text_color(fs_label, lv_color_hex(0xffffff), 0);
 #if LV_FONT_MONTSERRAT_16
-    lv_obj_set_style_text_font(fs_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(fs_label, APP_FONT_BODY, 0);
 #endif
     lv_obj_set_style_bg_color(fs_label, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(fs_label, LV_OPA_60, 0);
@@ -353,17 +354,17 @@ void photo_viewer_ui_show(const char * filepath, int index, int total)
     if(!is_video) {
 #ifdef ATOMCAM_EMBEDDED
         if(media_timer) {
-            show_message("Loading photo...");
+            show_message("正在加载照片...");
             queue_media(GALLERY_MEDIA_PHOTO);
-        } else show_message("Photo unavailable");
+        } else show_message("无法打开照片");
 #else
         fs_buf = load_image_scaled(filepath, scr_w, scr_h);
         if(fs_buf) show_image(fs_buf);
-        else show_message("Photo unavailable");
+        else show_message("无法打开照片");
 #endif
     } else {
 #ifdef ATOMCAM_NO_VIDEO
-        show_message("Video playback unavailable");
+        show_message("无法播放视频");
 #else
         video_paused = true;
         int w = scr_w;
@@ -375,7 +376,7 @@ void photo_viewer_ui_show(const char * filepath, int index, int total)
             video_player = bsp_video_player_open(filepath, w, h, 1);
         }
         video_status = lv_label_create(fs_cont);
-        lv_label_set_text(video_status, video_player ? "--:-----:-----%%-S" : "Video playback failed");
+        lv_label_set_text(video_status, video_player ? "--:-----:-----%%-S" : "视频播放失败");
         lv_obj_set_style_text_color(video_status, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_color(video_status, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(video_status, LV_OPA_60, 0);
@@ -405,15 +406,15 @@ void photo_viewer_ui_activate(void)
     if(dialog_cont) {
 #ifdef ATOMCAM_EMBEDDED
         if(!media_timer) {
-            lv_label_set_text(dialog_label, "Delete unavailable");
+            lv_label_set_text(dialog_label, "无法删除");
             return;
         }
         if(media_op == GALLERY_MEDIA_DELETE && !lv_timer_get_paused(media_timer)) return;
-        lv_label_set_text(dialog_label, "Deleting...");
+        lv_label_set_text(dialog_label, "正在删除...");
         queue_media(GALLERY_MEDIA_DELETE);
 #else
         if(bsp_storage_delete_photo(current_filepath) != 0) {
-            lv_label_set_text(dialog_label, "Delete failed.\nOK: Retry    Shutter: Cancel");
+            lv_label_set_text(dialog_label, "删除失败\n确定键重试    快门取消");
             return;
         }
         was_deleted = true;
@@ -492,22 +493,22 @@ static void show_delete_dialog(void)
     lv_obj_center(box);
 
     lv_obj_t * title = lv_label_create(box);
-    lv_label_set_text(title, "Delete photo?");
+    lv_label_set_text(title, "删除照片？");
 #if LV_FONT_MONTSERRAT_18
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(title, APP_FONT_TITLE, 0);
 #endif
     lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
 
     dialog_label = lv_label_create(box);
-    lv_label_set_text(dialog_label, "Are you sure you want to\ndelete this photo?");
+    lv_label_set_text(dialog_label, "确定删除这张照片吗？");
     lv_obj_set_style_text_color(dialog_label, lv_color_hex(0xcccccc), 0);
     lv_obj_set_style_text_align(dialog_label, LV_TEXT_ALIGN_CENTER, 0);
 
     lv_obj_t * hint = lv_label_create(box);
-    lv_label_set_text(hint, "OK: Delete    Shutter: Cancel");
+    lv_label_set_text(hint, "确定键删除    快门取消");
     lv_obj_set_style_text_color(hint, lv_color_hex(0x888888), 0);
 #if LV_FONT_MONTSERRAT_12
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(hint, APP_FONT_CAPTION, 0);
 #endif
     lv_obj_set_style_pad_top(hint, 12, 0);
 }

@@ -1,4 +1,5 @@
 #include <lvgl.h>
+#include "app_font.h"
 #include "settings_ui.h"
 #include "nav_util.h"
 #include "app_config.h"
@@ -24,9 +25,9 @@ typedef struct {
     lv_obj_t * value_label;
 } settings_row_t;
 
-static const char * const media_storage_labels[] = { "Auto", "External", "Internal" };
-static char internal_capacity_text[64] = "Total --  Free --";
-static char external_capacity_text[64] = "Total --  Free --";
+static const char * const media_storage_labels[] = { "自动", "外置", "内置" };
+static char internal_capacity_text[64] = "总计 --  可用 --";
+static char external_capacity_text[64] = "总计 --  可用 --";
 
 enum {
 #ifdef ATOMCAM_EMBEDDED
@@ -44,25 +45,25 @@ static settings_row_t settings_rows[] = {
     { .icon = LV_SYMBOL_VOLUME_MAX, .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.volume, 0, 100, 1, true, 0, "%" } } },
 #endif
-    { .icon = "Media", .item = { .type = SETTING_ENUM,
+    { .icon = "存储位置", .item = { .type = SETTING_ENUM,
       .data.enumeration = { &app_config.media_storage, media_storage_labels,
                             sizeof(media_storage_labels) / sizeof(media_storage_labels[0]) } } },
 #ifndef ATOMCAM_EMBEDDED
-    { .icon = "Hour", .item = { .type = SETTING_INTEGER,
+    { .icon = "小时", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.time_hour, 0, 23, 1, true, 2, "" } } },
-    { .icon = "M", .item = { .type = SETTING_INTEGER,
+    { .icon = "分钟", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.time_minute, 0, 59, 1, true, 2, "" } } },
 #endif
-    { .icon = "Internal", .item = { .type = SETTING_READ_ONLY,
+    { .icon = "内置", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { internal_capacity_text } } },
-    { .icon = "External", .item = { .type = SETTING_READ_ONLY,
+    { .icon = "外置", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { external_capacity_text } } },
 #ifndef ATOMCAM_EMBEDDED
     { .icon = "WiFi", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.wifi_enabled, 0, 1, 1, true, 0, "" } } },
     { .icon = "SSID", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { app_config.wifi_ssid } } },
-    { .icon = "Password", .item = { .type = SETTING_READ_ONLY,
+    { .icon = "密码", .item = { .type = SETTING_READ_ONLY,
       .data.read_only = { app_config.wifi_password } } },
 #endif
 };
@@ -124,11 +125,11 @@ static void update_capacity_text(void)
     format_capacity(total, sizeof(total), &capacity.internal_total, active & BSP_STORAGE_INTERNAL_TOTAL);
     format_capacity(free_space, sizeof(free_space), &capacity.internal_free,
                     active & BSP_STORAGE_INTERNAL_FREE);
-    snprintf(internal_capacity_text, sizeof(internal_capacity_text), "Total %s Free %s", total, free_space);
+    snprintf(internal_capacity_text, sizeof(internal_capacity_text), "总计 %s 可用 %s", total, free_space);
     format_capacity(total, sizeof(total), &capacity.external_total, active & BSP_STORAGE_EXTERNAL_TOTAL);
     format_capacity(free_space, sizeof(free_space), &capacity.external_free,
                     active & BSP_STORAGE_EXTERNAL_FREE);
-    snprintf(external_capacity_text, sizeof(external_capacity_text), "Total %s Free %s", total, free_space);
+    snprintf(external_capacity_text, sizeof(external_capacity_text), "总计 %s 可用 %s", total, free_space);
 #ifdef ATOMCAM_EMBEDDED
     uint32_t token = atomcam_tf_format_snapshot();
     const char *message = NULL;
@@ -136,11 +137,11 @@ static void update_capacity_text(void)
         format_confirm_token = 0;
     switch(atomcam_tf_format_state(token)) {
         case ATOMCAM_TF_FORMAT_OFFERED:
-            message = format_confirm_token ? "Erase all TF data? RIGHT: confirm" : "Unsupported FS; F1: format";
+            message = format_confirm_token ? "清空 TF 卡？按右键确认" : "格式不支持，F1 格式化";
             break;
         case ATOMCAM_TF_FORMAT_QUEUED:
-        case ATOMCAM_TF_FORMAT_RUNNING: message = "Formatting TF. Do not remove!"; break;
-        case ATOMCAM_TF_FORMAT_FAILED: message = "Format failed; see serial log"; break;
+        case ATOMCAM_TF_FORMAT_RUNNING: message = "正在格式化，请勿拔卡"; break;
+        case ATOMCAM_TF_FORMAT_FAILED: message = "格式化失败，请查看串口"; break;
         default: break;
     }
     if(message) snprintf(external_capacity_text, sizeof(external_capacity_text), "%s", message);
@@ -253,7 +254,7 @@ static lv_obj_t * create_setting_row(lv_obj_t * parent, const char * icon,
     lv_obj_t * val_label = lv_label_create(row);
     lv_label_set_text(val_label, val_text);
     lv_obj_set_style_text_color(val_label, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(val_label, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(val_label, APP_FONT_TITLE, 0);
     lv_obj_set_flex_grow(val_label, 1);
     lv_obj_set_style_text_align(val_label, LV_TEXT_ALIGN_CENTER, 0);
 
@@ -266,7 +267,7 @@ static void refresh_value_labels(void)
     char buf[WIFI_PASSWORD_MAX_LEN + 1];
     for(size_t i = 0; i < SETTINGS_COUNT; i++) {
 #ifndef ATOMCAM_EMBEDDED
-        if(i == WIFI_SWITCH_ROW) snprintf(buf, sizeof(buf), "%s", app_config.wifi_enabled ? "On" : "Off");
+        if(i == WIFI_SWITCH_ROW) snprintf(buf, sizeof(buf), "%s", app_config.wifi_enabled ? "开" : "关");
         else
 #endif
             setting_item_format(&settings_rows[i].item, buf, sizeof(buf));
@@ -281,13 +282,13 @@ void settings_ui_create(int32_t width, int32_t height)
     scr_height = height;
 #endif
 
-    settings_scr = lv_obj_create(NULL);
+    settings_scr = app_screen_create();
     lv_obj_set_style_bg_color(settings_scr, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_bg_opa(settings_scr, LV_OPA_100, 0);
     lv_obj_set_style_pad_all(settings_scr, 0, 0);
 
     status_bar_create(settings_scr, width);
-    status_bar_set_title("Settings");
+    status_bar_set_title("设置");
 
     settings_content = lv_obj_create(settings_scr);
     lv_obj_remove_style_all(settings_content);
@@ -304,7 +305,7 @@ void settings_ui_create(int32_t width, int32_t height)
                                                   &settings_rows[i].value_label);
         focusable_objs[i] = settings_rows[i].row;
         if(i == INTERNAL_CAPACITY_ROW || i == EXTERNAL_CAPACITY_ROW)
-            lv_obj_set_style_text_font(settings_rows[i].value_label, &lv_font_montserrat_12, 0);
+            lv_obj_set_style_text_font(settings_rows[i].value_label, APP_FONT_CAPTION, 0);
     }
     refresh_value_labels();
 }
@@ -350,7 +351,7 @@ void settings_ui_show(void)
     }
     status_bar_create(settings_scr, scr_width);
     status_bar_set_visible(true);
-    status_bar_set_title("Settings");
+    status_bar_set_title("设置");
     status_bar_update();
     lv_scr_load(settings_scr);
     set_focused(settings_rows[0].row);
@@ -485,7 +486,7 @@ void settings_ui_activate(void)
         return;
     }
     if(focused_obj == settings_rows[WIFI_PASSWORD_ROW].row) {
-        text_input_ui_show(scr_width, scr_height, "Password", app_config.wifi_password,
+        text_input_ui_show(scr_width, scr_height, "密码", app_config.wifi_password,
                            sizeof(app_config.wifi_password) - 1, wifi_text_changed,
                            &settings_rows[WIFI_PASSWORD_ROW]);
         return;

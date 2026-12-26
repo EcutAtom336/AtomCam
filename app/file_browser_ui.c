@@ -1,4 +1,5 @@
 #include "file_browser_ui.h"
+#include "app_font.h"
 #include "bsp_storage.h"
 #include <lvgl.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ static void render(void)
 {
     lv_obj_clean(list);
     memset(rows, 0, sizeof(rows));
-    if(at_top) lv_label_set_text(title, "Storage");
+    if(at_top) lv_label_set_text(title, "存储设备");
     else {
         char caption[BSP_STORAGE_BROWSER_PATH_SIZE + 16];
         snprintf(caption, sizeof(caption), "%s%s%s",
@@ -36,13 +37,13 @@ static void render(void)
         rows[i] = lv_label_create(list);
         lv_obj_set_width(rows[i], lv_pct(100));
         lv_label_set_long_mode(rows[i], LV_LABEL_LONG_DOT);
-        lv_label_set_text_fmt(rows[i], "%s %s", directory ? "[DIR]" : "[FILE]", name);
+        lv_label_set_text_fmt(rows[i], "%s %s", directory ? "[目录]" : "[文件]", name);
         lv_obj_set_style_text_color(rows[i], lv_color_hex(i == selected ? 0xffdd00 : 0xffffff), 0);
     }
     if(count) lv_obj_scroll_to_view(rows[selected], LV_ANIM_OFF);
-    else lv_label_set_text(message, "Empty directory");
+    else lv_label_set_text(message, "空目录");
 #ifdef ATOMCAM_EMBEDDED
-    if(count == BROWSER_ENTRIES) lv_label_set_text(message, "Listing limited to 48 entries");
+    if(count == BROWSER_ENTRIES) lv_label_set_text(message, "仅显示前 48 项");
 #endif
 }
 
@@ -59,7 +60,7 @@ static void top(void)
 void file_browser_ui_create(int32_t width, int32_t height)
 {
     if(screen || width <= 0 || height <= 0) return;
-    screen = lv_obj_create(NULL);
+    screen = app_screen_create();
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_pad_all(screen, 4, 0);
     title = lv_label_create(screen);
@@ -120,13 +121,13 @@ void file_browser_ui_activate(void)
     else {
         n = snprintf(candidate, sizeof(candidate), "%s%s%s", path, *path ? "/" : "", entries[selected].name);
         if(n < 0 || (size_t)n >= sizeof(candidate)) {
-            lv_label_set_text(message, "Path too long");
+            lv_label_set_text(message, "路径过长");
             return;
         }
     }
     /* Keep the current listing intact if the target cannot be opened. */
     result = bsp_storage_list_directory(target, candidate, next_entries, BROWSER_ENTRIES);
-    if(result < 0) { lv_label_set_text(message, "Cannot open directory"); return; }
+    if(result < 0) { lv_label_set_text(message, "无法打开目录"); return; }
     memcpy(entries, next_entries, (size_t)result * sizeof(*entries));
     disk = target;
     strcpy(path, candidate);
@@ -149,7 +150,7 @@ bool file_browser_ui_back(void)
     int result = bsp_storage_list_directory(disk, parent, next_entries, BROWSER_ENTRIES);
     if(result < 0) {
         top();
-        lv_label_set_text(message, "Disk or parent directory unavailable");
+        lv_label_set_text(message, "磁盘或上级目录不可用");
         return false;
     }
     memcpy(entries, next_entries, (size_t)result * sizeof(*entries));

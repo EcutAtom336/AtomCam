@@ -70,11 +70,29 @@ static void press_key(hw_key_id_t key)
     hw_keys_send_event(key, false);
 }
 
+/* Check the actual label style, including inherited fonts and icon fallback. */
+static bool has_glyph(lv_obj_t *obj, const char *label, uint32_t codepoint)
+{
+    if (lv_obj_check_type(obj, &lv_label_class) && !strcmp(lv_label_get_text(obj), label)) {
+        const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+        lv_font_glyph_dsc_t glyph;
+        return lv_font_get_glyph_dsc(font, &glyph, codepoint, 0) && !glyph.is_placeholder && glyph.box_w;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i) {
+        if (has_glyph(lv_obj_get_child(obj, i), label, codepoint)) return true;
+    }
+    return false;
+}
+
 static bool smoke_test(lv_display_t *display, const uint16_t *pixels, bool lcd_only)
 {
     lv_refr_now(display);
     if (present_failed || !presented || !main_ui_is_visible() || !nonuniform_frame(pixels)) {
         fprintf(stderr, "Home did not render\n");
+        return false;
+    }
+    if (!has_glyph(lv_screen_active(), "相机", 0x76F8)) {
+        fprintf(stderr, "Missing Chinese Home label or glyph\n");
         return false;
     }
     if (lcd_only) return true;
@@ -86,6 +104,11 @@ static bool smoke_test(lv_display_t *display, const uint16_t *pixels, bool lcd_o
     lv_refr_now(display);
     if (main_ui_is_visible() || !presented || present_failed) {
         fprintf(stderr, "Could not open Settings from Home\n");
+        return false;
+    }
+    if (!has_glyph(lv_screen_active(), "存储位置", 0x5B58) ||
+        !has_glyph(lv_screen_active(), LV_SYMBOL_IMAGE, 0xF03E)) {
+        fprintf(stderr, "Missing Settings text or icon glyph\n");
         return false;
     }
     press_key(HW_KEY_ID_SHUTTER);

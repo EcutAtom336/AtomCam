@@ -1,4 +1,5 @@
 #include <lvgl.h>
+#include "app_font.h"
 #include "camera_ui.h"
 #include "app_config.h"
 
@@ -11,7 +12,7 @@ static camera_func_desc_t camera_funcs[] = {
     {
         .icon_on  = LV_SYMBOL_CHARGE,
         .icon_off = LV_SYMBOL_CHARGE,
-        .label    = "Flash",
+        .label    = "闪光灯",
         .is_switch = 1,
         .value    = 0,
         .values   = NULL,
@@ -67,7 +68,7 @@ void camera_ui_create(int32_t width, int32_t height)
         camera_funcs[1].value = idx;
     }
 
-    camera_scr = lv_obj_create(NULL);
+    camera_scr = app_screen_create();
     lv_obj_set_style_bg_color(camera_scr, lv_color_hex(0x1a1a1a), 0);
     lv_obj_set_style_pad_all(camera_scr, 0, 0);
 
@@ -90,7 +91,7 @@ void camera_ui_create(int32_t width, int32_t height)
     lv_obj_t * overlay_label = lv_label_create(camera_scr);
     lv_obj_set_pos(overlay_label, 8, 8);
     lv_obj_set_style_text_color(overlay_label, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(overlay_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(overlay_label, APP_FONT_SMALL, 0);
     lv_obj_set_style_bg_color(overlay_label, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(overlay_label, LV_OPA_50, 0);
     lv_obj_set_style_pad_all(overlay_label, 4, 0);
@@ -147,7 +148,7 @@ void camera_ui_create(int32_t width, int32_t height)
 
     recording_time = lv_label_create(camera_scr);
     lv_obj_set_style_text_color(recording_time, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(recording_time, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(recording_time, APP_FONT_SMALL, 0);
     lv_obj_set_style_bg_color(recording_time, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(recording_time, LV_OPA_50, 0);
     lv_obj_set_style_pad_all(recording_time, 4, 0);
@@ -165,7 +166,7 @@ void camera_ui_create(int32_t width, int32_t height)
     status_label = lv_label_create(camera_scr);
     lv_label_set_text(status_label, "");
     lv_obj_set_style_text_color(status_label, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(status_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(status_label, APP_FONT_SMALL, 0);
     lv_obj_set_pos(status_label, 8, height - 48);
     lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_LEFT, 0);
 }
