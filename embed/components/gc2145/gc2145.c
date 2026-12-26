@@ -114,15 +114,19 @@ static int configure(unsigned w, unsigned h, gc2145_format_t format, bool reset)
 
     if (reset) TRY(load_defaults());
     TRY(gc2145_port_write(GC2145_PAGE, 0));
-    /* Keep the BK7258 UXGA blanking and AEC table, but explicitly set the
-     * PLL explicitly for the 24 MHz MCLK. Direct JPEG with sampled preview
-     * ran at 11 fps with 0x82 and 14.7 fps with 0x83. */
+    /* UXGA at 24 MHz MCLK, direct JPEG with sampled preview:
+     * F8=0x82: 11 fps, 0x83: 14.7 fps, 0x84: 18.4 fps (stable baseline).
+     * F8=0x85/0x86 triggered ENC_SLOW on every frame (no JPEG EOF).
+     * F8=0x84, HB=342: VB=64 gave 19.2-19.3 fps, VB=32 gave 19.7-19.9 fps
+     * without IRQ errors. At VB=32, HB=320 gave 20.2 fps and HB=256 gave
+     * 21.4 fps. HB=224 gave 22.0 fps with no IRQ errors over 444 JPEG frames.
+     * HB=192 and 128 triggered YUV resolution errors with no JPEG EOF. */
     if (w == SENSOR_W && h == SENSOR_H) {
         TRY(gc2145_port_write(0xf8, 0x84));
         TRY(gc2145_port_write(0xfa, 0x00));
         TRY(gc2145_port_write(0x1c, 0x05));
-        TRY(write_pair(0x05, 0x0156)); /* horizontal blanking */
-        TRY(write_pair(0x07, 0x0080)); /* vertical blanking */
+        TRY(write_pair(0x05, 0x00e0)); /* horizontal blanking */
+        TRY(write_pair(0x07, 0x0020)); /* vertical blanking */
         TRY(gc2145_port_write(GC2145_PAGE, 1));
         TRY(write_pair(0x25, 0x00b1));
         for (unsigned reg = 0x27; reg <= 0x2d; reg += 2) TRY(write_pair(reg, 0x02c4));
