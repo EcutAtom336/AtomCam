@@ -55,7 +55,7 @@
 #ifndef ATOMCAM_TF_MAX_MHZ
 #define ATOMCAM_TF_MAX_MHZ 20u
 #endif
-#define TF_POLL_MS          20u
+#define TF_BOOT_SAMPLE_MS   20u
 #define TF_DEBOUNCE_MS      50u
 #define TF_FORMAT_BUDGET_MS 180000u
 
@@ -80,7 +80,8 @@ static uint8_t probe_reference[SECTOR_SIZE] __attribute__((aligned(4)));
 static uint8_t probe_readback[SECTOR_SIZE] __attribute__((aligned(4)));
 static bool tf_detect_ready;
 static bool tf_removed;
-static uint32_t tf_removed_at;
+static beken_semaphore_t tf_wake;
+static bool tf_irq_pending;
 static beken_mutex_t storage_mutex;
 static atomcam_tf_boot_status_t tf_boot_status;
 static uint8_t tf_bounce[SECTOR_SIZE] __attribute__((aligned(4)));
@@ -789,10 +790,10 @@ DSTATUS disk_status(BYTE drive)
     if (drive == DISK_TF) {
         if (tf_removed) return STA_NOINIT | STA_NODISK;
         if (!sector_counts[drive]) return STA_NOINIT | STA_NODISK;
-        if (!tf_present()) {
+        if (__atomic_load_n(&tf_irq_pending, __ATOMIC_ACQUIRE) || !tf_present()) {
             /* Do not let a new card inherit the previous card's filesystem. */
             tf_removed = true;
-            tf_removed_at = rtos_get_time();
+            (void)rtos_set_semaphore(&tf_wake);
             return STA_NOINIT | STA_NODISK;
         }
     }
@@ -968,8 +969,10 @@ bool atomcam_tf_format_request(uint32_t token)
 {
     if (atomcam_tf_format_state(token) != ATOMCAM_TF_FORMAT_OFFERED) return false;
     uint32_t queued = (token & ~7u) | ATOMCAM_TF_FORMAT_QUEUED;
-    return __atomic_compare_exchange_n(&tf_format_token, &token, queued, false,
-                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (!__atomic_compare_exchange_n(&tf_format_token, &token, queued, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
+    (void)rtos_set_semaphore(&tf_wake);
+    return true;
 }
 
 static void tf_format_publish(atomcam_tf_format_state_t state, bool new_offer)
@@ -1127,6 +1130,7 @@ bool atomcam_storage_sleep_begin(void)
 
 bool atomcam_storage_sleep_commit(void)
 {
+    if (tf_detect_ready) (void)bk_gpio_disable_interrupt(TF_DET);
     if (!tf_unmount() || f_mount(NULL, ATOMCAM_STORAGE_INTERNAL, 0) != FR_OK) return false;
     /* Both media are SD devices on an unswitched rail. Stop clocks with
      * U5 deselected; NOR deep-power-down opcodes are not SD commands. */
@@ -1148,7 +1152,7 @@ unsigned atomcam_storage_usb_begin(void)
               disk_ioctl(DISK_TF, CTRL_SYNC, NULL) == RES_OK;
     if (tf) (void)f_mount(NULL, ATOMCAM_STORAGE_EXTERNAL, 0);
     (void)f_mount(NULL, ATOMCAM_STORAGE_INTERNAL, 0);
-    /* Keep the physical devices alive; tf_monitor uses try_acquire. */
+    /* Keep the physical devices alive; hotplug processing waits for release. */
     return tf ? 2 : 1;
 }
 
@@ -1161,7 +1165,11 @@ atomcam_storage_boot_result_t atomcam_storage_usb_end(unsigned luns)
         if (disk_ioctl(DISK_TF, CTRL_SYNC, NULL) != RES_OK)
             BK_LOGW(TAG, "USB TF sync failed or card removed\r\n");
         tf_unmount();
-        result.tf = tf_present() ? tf_mount() : ATOMCAM_TF_NOT_INSERTED;
+        /* A swap during export must be debounced by the monitor before probing. */
+        if (!tf_present()) result.tf = ATOMCAM_TF_NOT_INSERTED;
+        else if (tf_removed || __atomic_load_n(&tf_irq_pending, __ATOMIC_ACQUIRE))
+            result.tf = ATOMCAM_TF_DETECT_UNSTABLE;
+        else result.tf = tf_mount();
     } else if (atomcam_storage_volume(DISK_TF, NULL) == ATOMCAM_VOLUME_MOUNTED) {
         result.tf = ATOMCAM_TF_MOUNTED;
     } else {
@@ -1172,52 +1180,64 @@ atomcam_storage_boot_result_t atomcam_storage_usb_end(unsigned luns)
     return result;
 }
 
+/* BK7258 has one interrupt polarity per pin. Mask the active level until
+ * the worker can arm the opposite level; a bounce back cannot get lost. */
+static void tf_detect_isr(gpio_id_t pin)
+{
+    (void)bk_gpio_disable_interrupt(pin);
+    __atomic_store_n(&tf_irq_pending, true, __ATOMIC_RELEASE);
+    (void)rtos_set_semaphore(&tf_wake);
+}
+
+static bool tf_arm(bool inserted)
+{
+    gpio_int_type_t type = inserted ? GPIO_INT_TYPE_HIGH_LEVEL : GPIO_INT_TYPE_LOW_LEVEL;
+    return bk_gpio_disable_interrupt(TF_DET) == BK_OK &&
+           bk_gpio_set_interrupt_type(TF_DET, type) == BK_OK &&
+           bk_gpio_clear_interrupt(TF_DET) == BK_OK &&
+           bk_gpio_enable_interrupt(TF_DET) == BK_OK;
+}
+
 static void tf_monitor(void *arg)
 {
     (void)arg;
-    bool candidate = tf_present();
-    uint32_t candidate_since = rtos_get_time();
     bool present = tf_boot_status == ATOMCAM_TF_MOUNTED || tf_boot_status == ATOMCAM_TF_MOUNT_FAILED ||
                    tf_boot_status == ATOMCAM_TF_NEEDS_FORMAT;
     bool known = present || tf_boot_status == ATOMCAM_TF_NOT_INSERTED;
+    bool candidate = present;
+    bool irq = true;
+    bool first = true;
+    bool debounce = true;
     for (;;) {
+        /* USB may hold the lock for the entire export. Recheck the pin and
+         * latched removal after acquiring it, not before waiting for it. */
+        if (!atomcam_storage_acquire()) break;
+        bool changed = __atomic_exchange_n(&tf_irq_pending, false, __ATOMIC_ACQ_REL);
         bool sample = tf_present();
-        if (sample != candidate) {
+        if (changed || sample != candidate || first) {
+            if ((present || sector_counts[DISK_TF]) && (changed || !sample)) tf_removed = true;
             candidate = sample;
-            candidate_since = rtos_get_time();
-        }
-        if (atomcam_storage_try_acquire()) {
-            /* Latch even a removal sampled before the debounce completes. */
-            sample = tf_present();
-            if (!sample && sector_counts[DISK_TF]) (void)disk_status(DISK_TF);
-            bool stable = rtos_get_time() - candidate_since >= TF_DEBOUNCE_MS;
-            if (sample != candidate) {
-                candidate = sample;
-                candidate_since = rtos_get_time();
-            } else if (stable && (!known || candidate != present)) {
-                if (candidate) {
-                    BK_LOGI(TAG, "TF card inserted (GPIO8 low)\r\n");
-                    tf_mount();
-                } else {
-                    BK_LOGI(TAG, "%s (GPIO8 high)\r\n", known ? "TF card removed" : "TF card not inserted");
-                    tf_unmount();
-                    tf_removed = false;
-                }
+            debounce = true;
+            if (first) irq = bk_gpio_register_isr(TF_DET, tf_detect_isr) == BK_OK;
+            if (!irq || !tf_arm(candidate)) {
+                if (first || irq) BK_LOGW(TAG, "TF interrupt unavailable; using polling\r\n");
+                irq = false;
+            }
+            first = false;
+        } else if (!debounce) {
+            if (!known || candidate != present || tf_removed) {
+                if (tf_removed || !candidate) tf_unmount();
+                tf_removed = false;
+                if (candidate) tf_mount();
                 present = candidate;
                 known = true;
-            } else if (stable && present && candidate && tf_removed &&
-                       rtos_get_time() - tf_removed_at >= TF_DEBOUNCE_MS) {
-                /* I/O saw GPIO8 go high, even if polling missed the short edge. */
-                BK_LOGW(TAG, "TF card detect changed during I/O; reinitializing 1:\r\n");
-                tf_unmount();
-                tf_mount();
-            } else if (stable && present && candidate && !tf_removed &&
-                       atomcam_tf_format_state(atomcam_tf_format_snapshot()) == ATOMCAM_TF_FORMAT_QUEUED) {
+            } else if (present && atomcam_tf_format_state(atomcam_tf_format_snapshot()) == ATOMCAM_TF_FORMAT_QUEUED) {
                 tf_format_confirmed();
             }
-            atomcam_storage_release();
         }
-        rtos_delay_milliseconds(TF_POLL_MS);
+        atomcam_storage_release();
+        uint32_t wait = debounce || !irq ? TF_DEBOUNCE_MS : BEKEN_WAIT_FOREVER;
+        debounce = rtos_get_semaphore(&tf_wake, wait) == BK_OK;
     }
 }
 
@@ -1226,7 +1246,7 @@ static atomcam_tf_boot_status_t tf_probe_at_boot(void)
     bool present = tf_present();
     uint32_t started = rtos_get_time();
     do {
-        rtos_delay_milliseconds(TF_POLL_MS);
+        rtos_delay_milliseconds(TF_BOOT_SAMPLE_MS);
         if (tf_present() != present) {
             /* Do not delay startup for a card that is being inserted/removed. */
             BK_LOGW(TAG, "TF detect unstable at boot\r\n");
@@ -1286,6 +1306,10 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
     ret = setup_gpio(TF_DET, false, false);
     if (ret != BK_OK) {
         BK_LOGW(TAG, "TF detect GPIO8 setup failed: %d\r\n", (int)ret);
+        return result;
+    }
+    if (rtos_init_semaphore(&tf_wake, 1) != BK_OK) {
+        BK_LOGW(TAG, "TF wake semaphore init failed\r\n");
         return result;
     }
     if (!atomcam_storage_acquire()) return result;

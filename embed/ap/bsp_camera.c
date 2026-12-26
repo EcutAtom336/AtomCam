@@ -132,14 +132,22 @@ static void camera_worker(beken_thread_arg_t arg)
             video_clock_restore();
             running = false;
         }
-        if (quit) break;
         if (!requested) {
+            atomcam_gc2145_shutdown();
+            if (quit) break;
             (void)rtos_get_semaphore(&cam.wake, BEKEN_WAIT_FOREVER);
             continue;
         }
         if (!running) {
             if (session != generation) restarted = false;
             session = generation;
+            bk_err_t ret = atomcam_gc2145_boot();
+            /* A cold start can outlast a quick visit to the camera page. */
+            irq = rtos_enter_critical();
+            bool current = cam.requested && !cam.quit && cam.generation == session;
+            if (current && ret != BK_OK) cam.fault = true;
+            rtos_exit_critical(irq);
+            if (!current || ret != BK_OK) continue;
             video_clock_start();
             running = dvp_stream_open(&cam.wake);
             if (!running) {
@@ -210,11 +218,8 @@ static void release_camera_resources(void)
 int bsp_camera_init(void)
 {
     if (cam.initialized) return -1;
-    bk_err_t ret = atomcam_gc2145_boot();
-    if (ret != BK_OK) return -1;
-
-    ret = bk_pm_module_vote_psram_ctrl(PM_POWER_PSRAM_MODULE_NAME_VIDP_JPEG_EN,
-                                      PM_POWER_MODULE_STATE_ON);
+    bk_err_t ret = bk_pm_module_vote_psram_ctrl(PM_POWER_PSRAM_MODULE_NAME_VIDP_JPEG_EN,
+                                               PM_POWER_MODULE_STATE_ON);
     if (ret != BK_OK) goto fail;
     for (unsigned i = 0; i < sizeof(dvp_inputs) / sizeof(dvp_inputs[0]); ++i) {
         ret = gpio_dev_unmap(dvp_inputs[i].gpio);

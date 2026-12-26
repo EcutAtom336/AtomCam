@@ -77,7 +77,6 @@ static void enter_sleep(void)
 
     /* No further LVGL or filesystem calls after teardown. Wake is a reset. */
     bsp_camera_deinit();
-    atomcam_gc2145_shutdown(); /* Also covers boot probe without a camera worker. */
     if (atomcam_storage_sleep_commit() && bk_display_close(lcd) == AVDK_ERR_OK &&
         bk_display_delete(lcd) == AVDK_ERR_OK) {
         BK_LOGI(TAG, "Deep sleep, wake on shutter GPIO51\r\n");
@@ -265,6 +264,7 @@ static void ui_task(beken_thread_arg_t arg)
     present_frame();
 
     bool camera_ok = atomcam_gc2145_boot() == BK_OK;
+    atomcam_gc2145_shutdown(); /* The viewfinder worker powers it back up on demand. */
     boot_result(camera, "GC2145", camera_ok ? "OK" : "Init failed", camera_ok);
     lv_refr_now(display);
     present_frame();
