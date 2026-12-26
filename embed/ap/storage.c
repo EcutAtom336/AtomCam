@@ -14,6 +14,7 @@
 #include "sd_crc.h"
 #include <os/os.h>
 #include "gpio_driver.h"
+#include "gpio_ll.h"
 #include "sdio_ll.h"
 #include "spi_ll.h"
 #include "sys_hal.h"
@@ -162,6 +163,25 @@ static uint8_t nand_spi_byte(uint8_t tx)
     return nand_spi_transfer(&tx, &rx, 1) ? rx : 0xFF;
 }
 
+static unsigned storage_drive(gpio_id_t pin)
+{
+    /* BK7258 GPIO_CFG[9:8], read from the actual pad register, not the pin table. */
+    return (gpio_ll_get_value((gpio_hw_t *)GPIO_LL_REG_BASE, pin) >> 8) & 3u;
+}
+
+/* Apply after SDK pin mux setup, which resets SPI drive strengths. The
+ * capacity field only affects outputs; MISO remains an input. */
+static void storage_set_drive(gpio_id_t first, gpio_id_t last)
+{
+    char before[7] = {0}, after[7] = {0}; /* SPI1: 4 pins; SDIO: 6 pins. */
+    for (gpio_id_t pin = first; pin <= last; ++pin) {
+        before[pin - first] = '0' + storage_drive(pin);
+        bk_gpio_set_capacity(pin, GPIO_DRIVER_CAPACITY_1);
+        after[pin - first] = '0' + storage_drive(pin);
+    }
+    BK_LOGI(TAG, "GPIO%u-%u drive readback %s -> %s\r\n", (unsigned)first, (unsigned)last, before, after);
+}
+
 static bk_err_t nand_spi_init(void)
 {
     if (nand_spi_initialized) return BK_OK;
@@ -192,6 +212,7 @@ static bk_err_t nand_spi_init(void)
         (void)bk_spi_deinit(NAND_SPI);
         return ret;
     }
+    storage_set_drive(GPIO_2, GPIO_5);
     nand_spi_initialized = true;
     return BK_OK;
 }
@@ -405,6 +426,8 @@ static uint32_t init_onboard_nand(bool conservative)
         unsigned hz = nand_spi_set_ceiling(target, apll);
         if (hz == last) continue; /* Adjacent targets can map to the same divider. */
         last = hz;
+        BK_LOGI(TAG, "SPI1 probe %u Hz drive SCK/CS/MOSI/MISO=%u/%u/%u/%u\r\n",
+                hz, storage_drive(GPIO_2), storage_drive(GPIO_3), storage_drive(GPIO_4), storage_drive(GPIO_5));
         unsigned i;
         for (i = 0; i < STORAGE_PROBE_READS; ++i) {
             if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
@@ -653,10 +676,17 @@ static bool tf_probe_clock(sdio_host_clock_freq_t clock)
     return true;
 }
 
+static bk_err_t tf_bus_init(void)
+{
+    bk_err_t ret = bk_sd_card_init();
+    if (ret == BK_OK) storage_set_drive(GPIO_14, GPIO_19);
+    return ret;
+}
+
 static bool tf_reinit(uint32_t sectors)
 {
     if (bk_sd_card_deinit() != BK_OK || !tf_present()) return false;
-    if (bk_sd_card_init() != BK_OK) return false;
+    if (tf_bus_init() != BK_OK) return false;
     if (!tf_present() || bk_sd_card_get_card_size() != sectors) {
         (void)bk_sd_card_deinit();
         return false;
@@ -668,7 +698,7 @@ static uint32_t init_tf_card(void)
 {
     data_clock_hz[DISK_TF] = 0;
     bk_err_t ret = bk_sdio_host_driver_init();
-    if (ret == BK_OK) ret = bk_sd_card_init();
+    if (ret == BK_OK) ret = tf_bus_init();
     if (ret != BK_OK) {
         BK_LOGW(TAG, "TF card inserted but SDIO init failed: %d\r\n", (int)ret);
         return 0;
