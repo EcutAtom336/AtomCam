@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/* Embedded: packed UYVY (Cb,Y0,Cr,Y1); simulator: packed BGR24. No
+/* Embedded: RGB565 preview or compressed JPEG shutter; simulator: BGR24. No
  * row padding. size is the number of bytes in data. The caller owns data
  * after a successful capture and must release it with bsp_camera_free(),
  * including after stopping or deinitializing the camera. */
@@ -40,7 +40,7 @@ void bsp_camera_stop(void);
 
 #ifdef ATOMCAM_EMBEDDED
 /* Normal frames are LCD-sized. Discard queued previews and request one
- * full-resolution frame; release it promptly to resume acquisition. */
+ * full-resolution JPEG. Preview continues while it is being saved. */
 void atomcam_camera_request_fresh_frame(void);
 #endif
 

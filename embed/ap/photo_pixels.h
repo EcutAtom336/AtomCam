@@ -18,15 +18,32 @@ static inline uint16_t photo_rgb565(int y, int u, int v)
                       (photo_clip(y + 516 * u) >> 3));
 }
 
-/* 5:1 horizontal reduction of Cb,Y0,Cr,Y1; width is even, in output pixels.
- * Take luma from pixels 2 and 7, chroma from the centre pair of each ten. */
-static inline void camera_sample_row_5x(uint8_t *dst, const uint8_t *src, unsigned width)
+/* JPEG-mode SRAM alternates banks of eight lines. Pick the centre of
+ * each 5x5 cell. Keep the whole 4:2:2 word for its chroma, do no colour
+ * arithmetic in the ISR. The caller checks the strip index and bank. */
+static inline void camera_pick_strip(uint32_t *dst, const uint32_t *bank,
+                                     unsigned strip, unsigned view_width)
 {
-    for (unsigned x = 0; x < width; x += 2, src += 20, dst += 4) {
-        dst[0] = src[8];
-        dst[1] = src[5];
-        dst[2] = src[10];
-        dst[3] = src[15];
+    unsigned start = strip * 8;
+    for (unsigned row = (start + 2) / 5; row * 5 + 2 < start + 8; ++row) {
+        const uint32_t *src = bank + (row * 5 + 2 - start) * (view_width * 5 / 2);
+        uint32_t *out = dst + row * view_width;
+        for (unsigned x = 0; x < view_width; x += 2, src += 5) {
+            out[x] = src[1];
+            out[x + 1] = src[3];
+        }
+    }
+}
+
+/* BK JPEG input SRAM uses Cr,Y1,Cb,Y0 in ascending addresses. The
+ * selected pixels alternate even/odd because the horizontal step is 5. */
+static inline void camera_convert_samples(uint32_t *dst, const uint32_t *src, unsigned width)
+{
+    for (unsigned x = 0; x < width; x += 2) {
+        uint32_t a = src[x], b = src[x + 1];
+        uint32_t left = photo_rgb565(a >> 24, (a >> 16) & 255, a & 255);
+        uint32_t right = photo_rgb565((b >> 8) & 255, (b >> 16) & 255, b & 255);
+        dst[x / 2] = left | (right << 16);
     }
 }
 

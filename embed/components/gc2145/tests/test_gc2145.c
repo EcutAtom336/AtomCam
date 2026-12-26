@@ -74,12 +74,13 @@ int main(void)
         const unsigned *s = sizes[i];
         unsigned before = writes;
         assert(gc2145_set_mode(s[0], s[1], GC2145_RGB565) == 0);
-        assert(writes == before + 25 + (s[0] == 1600 ? 18 : 0) && regs[GC2145_FORMAT] == 6);
+        assert(writes == before + 25 + (s[0] == 1600 ? 19 : 0) && regs[GC2145_FORMAT] == 6);
         assert(pair(GC2145_OUT_W) == s[0] && pair(GC2145_OUT_H) == s[1]);
         assert(regs[GC2145_SUBSAMPLE] == s[2]);
     }
     assert(gc2145_init(1600, 1200, GC2145_YUYV) == 0);
-    assert(regs[0xfa] == 0 && pair(0x05) == 0x156 && pair(0x07) == 0x80);
+    assert(regs[0xf8] == 0x82 && regs[0xfa] == 0);
+    assert(pair(0x05) == 0x156 && pair(0x07) == 0x80);
     assert(pair(GC2145_ROW) == 0 && pair(GC2145_COL) == 0);
     assert(regs[GC2145_SUBSAMPLE] == 0x11 && regs[GC2145_FORMAT] == 2);
     stale_ratio = 3;

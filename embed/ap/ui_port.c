@@ -8,7 +8,6 @@
 #include "cache.h"
 #endif
 #include <lvgl.h>
-#include "src/draw/lv_draw_buf_private.h"
 
 #include "app.h"
 #include "bsp_storage.h"
@@ -26,30 +25,6 @@ static bk_display_ctlr_handle_t lcd;
 static uint8_t *draw_pixels;
 static uint32_t frame_bytes;
 static bool frame_dirty;
-static lv_draw_buf_handlers_t preview_buf_handlers;
-static frame_buffer_t *preview_frame;
-
-static void *preview_pixels_alloc(size_t size, lv_color_format_t format)
-{
-    LV_UNUSED(format);
-    if (preview_frame) return NULL;
-    preview_frame = frame_buffer_display_malloc(size + LV_DRAW_BUF_ALIGN - 1u);
-    return preview_frame ? preview_frame->frame : NULL;
-}
-
-static void preview_pixels_free(void *pixels)
-{
-    if (preview_frame && preview_frame->frame == pixels) {
-        frame_buffer_display_free(preview_frame);
-        preview_frame = NULL;
-    }
-}
-
-lv_draw_buf_t *atomcam_ui_create_preview(uint32_t width, uint32_t height)
-{
-    return lv_draw_buf_create_ex(&preview_buf_handlers, width, height, LV_COLOR_FORMAT_RGB565, 0);
-}
-
 static struct {
     frame_buffer_t *frame;
     beken_semaphore_t available;
@@ -179,9 +154,6 @@ static void ui_task(beken_thread_arg_t arg)
     }
 
     lv_init();
-    preview_buf_handlers = *lv_draw_buf_get_handlers();
-    preview_buf_handlers.buf_malloc_cb = preview_pixels_alloc;
-    preview_buf_handlers.buf_free_cb = preview_pixels_free;
     lv_tick_set_cb(rtos_get_time);
     lv_display_t *display = lv_display_create(width, height);
     if (display == NULL) goto fail_lcd;

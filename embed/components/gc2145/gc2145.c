@@ -114,9 +114,11 @@ static int configure(unsigned w, unsigned h, gc2145_format_t format, bool reset)
 
     if (reset) TRY(load_defaults());
     TRY(gc2145_port_write(GC2145_PAGE, 0));
-    /* BK7258 DVP UXGA / 10 fps, 24 MHz MCLK, 50 Hz anti-flicker.
-     * The upstream init table ends with a QVGA clock divider and AEC. */
+    /* Keep the BK7258 UXGA blanking and AEC table, but explicitly set the
+     * PLL as well. The inherited 0x84 overruns the DVP FIFO under LCD load.
+     * Use the SDK's lower DVP PLL setting with the same 24 MHz MCLK. */
     if (w == SENSOR_W && h == SENSOR_H) {
+        TRY(gc2145_port_write(0xf8, 0x82));
         TRY(gc2145_port_write(0xfa, 0x00));
         TRY(gc2145_port_write(0x1c, 0x05));
         TRY(write_pair(0x05, 0x0156)); /* horizontal blanking */

@@ -14,7 +14,6 @@ void atomcam_photo_drain(void);
 
 /* Device backends. Preferences are captured on the UI task. */
 void atomcam_photo_prepare_on(int preference);
-/* May release and clear the owned frame before storage I/O. */
-int atomcam_photo_save_on(bsp_camera_frame_t *frame, int preference);
+int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference);
 
 #endif

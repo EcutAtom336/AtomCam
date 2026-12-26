@@ -8,8 +8,6 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 #ifdef ATOMCAM_EMBEDDED
 #include "photo_job.h"
-#include "photo_pixels.h"
-#include "ui_port.h"
 #endif
 #include "bsp_camera.h"
 #include "bsp_input.h"
@@ -35,7 +33,12 @@
 #endif
 
 static lv_timer_t * camera_timer = NULL;
+#ifdef ATOMCAM_EMBEDDED
+static bsp_camera_frame_t preview_frame;
+static lv_image_dsc_t preview_image;
+#else
 static lv_draw_buf_t * camera_draw_buf = NULL;
+#endif
 static bool settings_visible = false;
 static bool gallery_visible = false;
 static bool file_browser_visible = false;
@@ -174,11 +177,19 @@ static uint32_t shutter_pressed_at;
 
 static void release_preview(void)
 {
+#ifdef ATOMCAM_EMBEDDED
+    if(!preview_frame.data) return;
+    lv_image_set_src(camera_ui_get_viewfinder(), NULL);
+    lv_image_cache_drop(&preview_image);
+    bsp_camera_free(&preview_frame);
+    preview_image = (lv_image_dsc_t){0};
+#else
     if(!camera_draw_buf) return;
     lv_image_set_src(camera_ui_get_viewfinder(), NULL);
     lv_image_cache_drop(camera_draw_buf);
     lv_draw_buf_destroy(camera_draw_buf);
     camera_draw_buf = NULL;
+#endif
 }
 
 static void camera_return_home(void)
@@ -284,12 +295,33 @@ static void camera_update_timer_cb(lv_timer_t * timer)
             camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
         }
 #endif
-        int cam_w = frame.width, cam_h = frame.height;
 #ifdef ATOMCAM_EMBEDDED
-        const size_t pixel_bytes = 2;
+        /* The camera worker already produced a native RGB565 view. Keep it
+         * alive until LVGL switches to its replacement. A shutter frame is
+         * a full-size JPEG and goes only to storage, never to LVGL. */
+        if(frame.width == preview_width && frame.height == preview_height) {
+            lv_obj_t * image = camera_ui_get_viewfinder();
+            bsp_camera_frame_t old = preview_frame;
+            if(old.data) lv_image_cache_drop(&preview_image);
+            preview_frame = frame;
+            preview_image = (lv_image_dsc_t){
+                .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                           .w = frame.width, .h = frame.height, .stride = frame.width * 2},
+                .data = frame.data, .data_size = frame.size,
+            };
+            if(!old.data) {
+                lv_image_set_src(image, &preview_image);
+                preview_waiting = false;
+                if(!photo_saving) camera_ui_show_status("", lv_color_hex(0xffffff));
+            } else {
+                lv_obj_invalidate(image);
+                bsp_camera_free(&old);
+            }
+            return;
+        }
 #else
+        int cam_w = frame.width, cam_h = frame.height;
         const size_t pixel_bytes = 3;
-#endif
         uint32_t out_w = 0, out_h = 0;
         if(cam_w > 0 && cam_h > 0 && preview_width > 0 && preview_height > 0 &&
            frame.data && (size_t)cam_w <= SIZE_MAX / pixel_bytes / (size_t)cam_h &&
@@ -309,11 +341,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                               camera_draw_buf->header.h != out_h;
             if(new_buffer) {
                 release_preview();
-#ifdef ATOMCAM_EMBEDDED
-                camera_draw_buf = atomcam_ui_create_preview(out_w, out_h);
-#else
                 camera_draw_buf = lv_draw_buf_create(out_w, out_h, LV_COLOR_FORMAT_RGB888, 0);
-#endif
             }
             if(camera_draw_buf) {
                 for(uint32_t y = 0; y < out_h; y++) {
@@ -321,12 +349,8 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                     uint8_t * dst = camera_draw_buf->data + (size_t)y * camera_draw_buf->header.stride;
                     for(uint32_t x = 0; x < out_w; x++) {
                         uint32_t sx = (uint64_t)x * cam_w / out_w;
-#ifdef ATOMCAM_EMBEDDED
-                        ((uint16_t *)dst)[x] = camera_pixel(src, sx);
-#else
                         const uint8_t * px = src + sx * 3;
                         memcpy(dst + x * 3, px, 3);
-#endif
                     }
                 }
                 lv_obj_t * image = camera_ui_get_viewfinder();
@@ -334,10 +358,6 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                     lv_obj_set_size(image, out_w, out_h);
                     lv_obj_center(image);
                     lv_image_set_src(image, camera_draw_buf);
-#ifdef ATOMCAM_EMBEDDED
-                    preview_waiting = false;
-                    if(!photo_saving) camera_ui_show_status("", lv_color_hex(0xffffff));
-#endif
                 }
                 else {
                     lv_image_cache_drop(camera_draw_buf);
@@ -345,6 +365,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                 }
             }
         }
+#endif
 #ifdef ATOMCAM_EMBEDDED
         if(photo_requested) {
             photo_requested = false;

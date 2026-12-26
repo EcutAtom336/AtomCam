@@ -6,6 +6,7 @@
 
 #include <components/log.h>
 #include "photo_jpeg.h"
+#include "jpeg_header.h"
 #include <os/os.h>
 #include <stdio.h>
 
@@ -146,26 +147,20 @@ void atomcam_photo_prepare_on(int preference)
             (unsigned)(rtos_get_time() - started));
 }
 
-static int save_photo(const bsp_camera_frame_t *frame, int preference, bsp_camera_frame_t *owned)
+int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
 {
-    if (!initialized || !frame || !frame->data || frame->width <= 0 || frame->height <= 0) return -1;
+    uint32_t width, height;
+    if (!initialized || !frame || !frame->data || frame->size > PHOTO_JPEG_MAX_BYTES ||
+        !jpeg_dimensions(frame->data, frame->size, &width, &height) ||
+        width != (uint32_t)frame->width || height != (uint32_t)frame->height) return -1;
 
     const uint32_t started = rtos_get_time();
     if (!atomcam_storage_try_acquire()) {
         BK_LOGW(TAG, "Photo save skipped: storage busy\r\n");
         return -1;
     }
-    frame_buffer_t *jpeg = photo_jpeg_encode(frame);
-    /* The encoder no longer reads the single UXGA DMA slot. */
-    if (owned) bsp_camera_free(owned);
-    if (!jpeg) {
-        atomcam_storage_release();
-        BK_LOGW(TAG, "Hardware JPEG encoding failed\r\n");
-        return -1;
-    }
-    uint32_t bytes = jpeg->length;
-    BK_LOGI(TAG, "JPEG encoded: %u bytes in %u ms\r\n", (unsigned)bytes,
-            (unsigned)(rtos_get_time() - started));
+    uint32_t bytes = frame->size;
+    BK_LOGI(TAG, "Direct JPEG: %u bytes\r\n", (unsigned)bytes);
     unsigned drive = photo_drive(preference);
     const save_clock_t clock = {started, drive == ATOMCAM_STORAGE_INTERNAL_DRIVE
                                           ? PHOTO_NAND_BUDGET_MS : PHOTO_TF_BUDGET_MS};
@@ -186,7 +181,7 @@ static int save_photo(const bsp_camera_frame_t *frame, int preference, bsp_camer
         if (ret == FR_OK) {
             stage = "write";
             phase_started = rtos_get_time();
-            ret = write_jpeg(&file, jpeg->frame, bytes, clock);
+            ret = write_jpeg(&file, frame->data, bytes, clock);
             write_ms = rtos_get_time() - phase_started;
             phase_started = rtos_get_time();
             if (ret == FR_OK) {
@@ -228,7 +223,6 @@ static int save_photo(const bsp_camera_frame_t *frame, int preference, bsp_camer
             }
         }
     }
-    frame_buffer_encode_free(jpeg);
     const atomcam_nand_stats_t stats = atomcam_nand_stats();
     atomcam_storage_release();
 
@@ -261,12 +255,7 @@ static int save_photo(const bsp_camera_frame_t *frame, int preference, bsp_camer
     return 0;
 }
 
-int atomcam_photo_save_on(bsp_camera_frame_t *frame, int preference)
-{
-    return save_photo(frame, preference, frame);
-}
-
 int bsp_photo_save(const bsp_camera_frame_t *frame)
 {
-    return save_photo(frame, app_config.media_storage, NULL);
+    return atomcam_photo_save_on(frame, app_config.media_storage);
 }

@@ -2,6 +2,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* BK repeat DMA includes five trailer bytes not counted by the encoder.
+ * Reject a wrapped ring before inspecting the header or EOI. */
+static inline bool jpeg_dma_complete(uint32_t size, uint32_t remaining, uint32_t block, uint32_t capacity)
+{
+    return size && block && capacity >= 8 && size <= capacity - 8 && remaining <= block &&
+           (size + 5u + remaining) % block == 0;
+}
+
 static inline unsigned jpeg_be16(const uint8_t *p)
 {
     return ((unsigned)p[0] << 8) | p[1];

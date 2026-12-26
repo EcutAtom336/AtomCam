@@ -168,6 +168,9 @@ bk_err_t atomcam_gc2145_boot(void)
     }
     BK_LOGI(TAG, "GC2145 %ux%u YUYV ready\r\n",
             (unsigned)ATOMCAM_GC2145_WIDTH, (unsigned)ATOMCAM_GC2145_HEIGHT);
+    uint8_t pll, div;
+    if (gc2145_port_read(0xf8, &pll) == BK_OK && gc2145_port_read(0xfa, &div) == BK_OK)
+        BK_LOGI(TAG, "GC2145 clock F8=0x%02X FA=0x%02X\r\n", (unsigned)pll, (unsigned)div);
     sensor_initialized = true;
     return BK_OK;
 }
