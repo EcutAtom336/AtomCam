@@ -110,14 +110,6 @@ static int compare_paths(const void *a, const void *b)
     return strcmp(a, b);
 }
 
-static bool mp3_name(const char *name)
-{
-    size_t n = strlen(name);
-    if(n < 4 || name[n-4] != '.') return false;
-    return (name[n-3] == 'm' || name[n-3] == 'M') &&
-           (name[n-2] == 'p' || name[n-2] == 'P') && name[n-1] == '3';
-}
-
 int bsp_audio_list(char paths[][BSP_AUDIO_PATH_SIZE], size_t capacity)
 {
     char found[BSP_AUDIO_MAX_TRACKS][BSP_AUDIO_PATH_SIZE];
@@ -137,7 +129,7 @@ int bsp_audio_list(char paths[][BSP_AUDIO_PATH_SIZE], size_t capacity)
         errno = 0;
         ent = readdir(dir);
         if(!ent) { error = errno; break; }
-        if(!mp3_name(ent->d_name)) continue;
+        if(!bsp_audio_supported(ent->d_name)) continue;
         if(fstatat(dirfd(dir), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) {
             if(errno == ENOENT) continue;
             error = errno; break;

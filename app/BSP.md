@@ -2,8 +2,8 @@
 
 The Linux simulator and BK7258 firmware share the application entry point and
 the page sources listed in `sources.cmake`. Both platforms initialize their own
-LVGL display first. BK7258 builds Camera, Gallery, Files and Settings; the
-simulator additionally builds the player, video and simulated Wi-Fi services.
+LVGL display first. BK7258 builds Camera, Gallery, Player, Files and Settings; the
+simulator additionally builds video and simulated Wi-Fi services.
 `app_init_lcd_only(width, height)` lets the simulator preview Home without
 initializing storage, input or media.
 
@@ -27,7 +27,7 @@ implementations are in `sim/bsp/`:
   backend owns the encoder process and audio capture.
 - `bsp_video_player.h`: open existing video files and poll decoded frames.
   The simulator implements this with `ffmpeg`/`ffplay`.
-- `bsp_audio.h`: enumerate MP3 tracks and control audio playback, pause and volume.
+- `bsp_audio.h`: enumerate audio tracks and control audio playback, pause and volume.
 - `bsp_settings.h`: read/write configuration data and obtain the current time.
 - `bsp_system.h`: platform action when Shutter is pressed on the home screen.
 
@@ -39,7 +39,7 @@ mode, or takes a photo during recording. Holding Shutter for 1000 ms stops an
 active recording; otherwise it returns to the home screen. On the home screen,
 Shutter invokes the platform home action; the simulator exits immediately.
 
-Player scans regular `.mp3` files (case-insensitive extension) in the available
+Player scans regular `.mp3`, `.ogg`, `.wav` and `.flac` files (case-insensitive) in the available
 external disk's `music/` directory, falling back to the internal disk if the external
 disk is absent. It supports up to 256 tracks. Entering Player starts the last selected track, or the first
 track if it is unavailable. On the player screen, short Up/Down presses adjust
@@ -51,12 +51,14 @@ home. In the list, Up/Down selects a row, Enter switches to
 that track and returns, and Shutter returns without changing tracks. The selected
 track is saved when leaving Player or closing the application.
 
-The simulator uses `ffplay` for MP3 playback and `ffprobe` to obtain duration;
+BK7258 streams from FatFs through the SDK audio player to the onboard DAC.
+Codec support, seeking and duration reporting depend on the SDK decoder.
+
+The simulator uses `ffplay` for audio playback and `ffprobe` to obtain duration;
 both must be installed, and an accessible audio output is required. Changing
 volume or seeking restarts `ffplay` at an approximately estimated position,
 which can cause a brief interruption. Playback does not
-continue in the background. The audio backend requires a platform-specific
-implementation on MCU targets.
+continue in the background.
 
 The simulator uses V4L2 with `/dev/video0` by default; `BSP_CAMERA_DEVICE` can
 select a different device. The camera requests the largest advertised size

@@ -75,6 +75,9 @@ static void text_enter_long_cb(lv_timer_t * timer)
 
 #ifndef ATOMCAM_NO_PLAYER
 static bool player_visible, player_list_visible, player_playing;
+#ifdef ATOMCAM_EMBEDDED
+__attribute__((section(".psram.bss")))
+#endif
 static char player_paths[BSP_AUDIO_MAX_TRACKS][BSP_AUDIO_PATH_SIZE];
 static size_t player_count, player_index, player_selection;
 static lv_timer_t * player_timer;
@@ -86,7 +89,7 @@ static uint32_t player_direction_started;
 static void player_refresh(void)
 {
     const char * name = player_count ? strrchr(player_paths[player_index], '/') : NULL;
-    player_ui_set_track(player_count ? (name ? name + 1 : player_paths[player_index]) : "No MP3 files",
+    player_ui_set_track(player_count ? (name ? name + 1 : player_paths[player_index]) : "No audio files",
                         app_config.volume, player_playing);
     double position = 0, duration = 0;
     (void)bsp_audio_get_progress(&position, &duration);

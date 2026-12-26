@@ -124,12 +124,228 @@ CONFIG_AUD_PARAM_CTRL=y
 #
 # Adk
 #
+CONFIG_ADK=y
+
+#
+# Audio_pipeline
+#
+# CONFIG_ADK_USE_SRAM is not set
+CONFIG_ADK_USE_PSRAM=y
+# CONFIG_ADK_BIND_TASK_TO_CORE is not set
+# CONFIG_ADK_AUTO_TEST is not set
+# end of Audio_pipeline
+
+#
+# Audio_algorithms
+#
+
+#
+# Aec_algorithm
+#
+# CONFIG_ADK_AEC_ALGORITHM is not set
+# end of Aec_algorithm
+
+#
+# Aec_algorithm V3
+#
+# CONFIG_ADK_AEC_V3_ALGORITHM is not set
+# end of Aec_algorithm V3
+
+#
+# Agc_algorithm
+#
+# CONFIG_ADK_AGC_ALGORITHM is not set
+# end of Agc_algorithm
+
+#
+# EQ_algorithm
+#
+# CONFIG_ADK_EQ_ALGORITHM is not set
+# end of EQ_algorithm
+
+#
+# Mix_algorithm
+#
+# CONFIG_ADK_MIX_ALGORITHM is not set
+# end of Mix_algorithm
+
+#
+# Rsp_algorithm
+#
+# CONFIG_ADK_RSP_ALGORITHM is not set
+# end of Rsp_algorithm
+# end of Audio_algorithms
+
+#
+# Audio_decoders
+#
+
+#
+# AAC_decoder
+#
+# CONFIG_ADK_AAC_DECODER is not set
+# end of AAC_decoder
+
+#
+# G711_decoder
+#
+# CONFIG_ADK_G711_DECODER is not set
+# end of G711_decoder
+
+#
+# G722_decoder
+#
+# CONFIG_ADK_G722_DECODER is not set
+# end of G722_decoder
+
+#
+# MP3_decoder
+#
+# CONFIG_ADK_MP3_DECODER is not set
+# end of MP3_decoder
+
+#
+# Opus_decoder
+#
+# CONFIG_ADK_OPUS_DECODER is not set
+# end of Opus_decoder
+
+#
+# SBC_decoder
+#
+# CONFIG_ADK_SBC_DECODER is not set
+# end of SBC_decoder
+
+#
+# Wav_decoder
+#
+# CONFIG_ADK_WAV_DECODER is not set
+# end of Wav_decoder
+# end of Audio_decoders
+
+#
+# Audio_encoders
+#
+
+#
+# AAC_encoder
+#
+# CONFIG_ADK_AAC_ENCODER is not set
+# end of AAC_encoder
+
+#
+# G711_encoder
+#
+# CONFIG_ADK_G711_ENCODER is not set
+# end of G711_encoder
+
+#
+# G722_encoder
+#
+# CONFIG_ADK_G722_ENCODER is not set
+# end of G722_encoder
+
+#
+# Opus_encoder
+#
+# CONFIG_ADK_OPUS_ENCODER is not set
+# end of Opus_encoder
+
+#
+# Sbc_encoder
+#
+# CONFIG_ADK_SBC_ENCODER is not set
+# end of Sbc_encoder
+# end of Audio_encoders
+
+#
+# Audio_streams
+#
+
+#
+# Array_stream
+#
+# CONFIG_ADK_ARRAY_STREAM is not set
+# end of Array_stream
+
+#
+# Frame_array_stream
+#
+# CONFIG_ADK_FRAME_ARRAY_STREAM is not set
+# end of Frame_array_stream
+
+#
+# Onboard_dual_dmic_stream
+#
+# end of Onboard_dual_dmic_stream
+
+#
+# Onboard_mic_stream
+#
+# CONFIG_ADK_ONBOARD_MIC_STREAM is not set
+# end of Onboard_mic_stream
+
+#
+# Onboard_speaker_stream
+#
+CONFIG_ADK_ONBOARD_SPEAKER_STREAM=y
+# CONFIG_ADK_ONBOARD_SPEAKER_STREAM_SUPPORT_MULTIPLE_SOURCE is not set
+# end of Onboard_speaker_stream
+
+#
+# Raw_stream
+#
+CONFIG_ADK_RAW_STREAM=y
+# CONFIG_ADK_RAW_STREAM_TEST is not set
+# end of Raw_stream
+
+#
+# Uac_mic_stream
+#
+# end of Uac_mic_stream
+
+#
+# Uac_speaker_stream
+#
+# end of Uac_speaker_stream
+
+#
+# Uart_stream
+#
+# CONFIG_ADK_UART_STREAM is not set
+# end of Uart_stream
+
+#
+# Vfs_stream
+#
+# CONFIG_ADK_VFS_STREAM is not set
+# end of Vfs_stream
+
+#
+# I2s_stream
+#
+# CONFIG_ADK_I2S_STREAM is not set
+# end of I2s_stream
+# end of Audio_streams
+
+#
+# Audio_utils
+#
+CONFIG_ADK_UTILS=y
+CONFIG_ADK_UART_UTIL=y
+CONFIG_ADK_COUNT_UTIL=y
+CONFIG_ADK_VFS_UTIL=y
+CONFIG_ADK_DEBUG_DUMP_UTIL=y
+# CONFIG_ADK_DEBUG_DUMP_DATA_TYPE_EXTENSION is not set
+# end of Audio_utils
 # end of Adk
 
 #
 # Bk_audio_player
 #
-# CONFIG_AUDIO_PLAYER is not set
+CONFIG_AUDIO_PLAYER=y
+# CONFIG_AUDIO_PLAYER_USE_SRAM is not set
+CONFIG_AUDIO_PLAYER_USE_PSRAM=y
 # end of Bk_audio_player
 
 #
@@ -387,6 +603,11 @@ CONFIG_LCD_ST7789T3=y
 # end of bk peripheral
 
 #
+# Bk_player_service
+#
+# end of Bk_player_service
+
+#
 # PM
 #
 # CONFIG_PM_ENABLE is not set
@@ -405,7 +626,7 @@ CONFIG_CUSTOMIZE_HEAP_SIZE=163840
 #
 CONFIG_FREERTOS=y
 CONFIG_FREERTOS_FPU_ENABLE=y
-# CONFIG_FREERTOS_USE_QUEUE_SETS is not set
+CONFIG_FREERTOS_USE_QUEUE_SETS=y
 # CONFIG_MEM_MGMT is not set
 # CONFIG_FREERTOS_V9 is not set
 # CONFIG_FREERTOS_V10 is not set
