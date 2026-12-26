@@ -53,6 +53,10 @@ bool atomcam_tf_format_request(uint32_t token);
  * A TF removal invalidates open handles; reopen files after reinsertion. */
 bool atomcam_storage_acquire(void);
 
+/* Successful begin holds the lock. Release to cancel or commit before reset-only sleep. */
+bool atomcam_storage_sleep_begin(void);
+bool atomcam_storage_sleep_commit(void);
+
 /* Boot UI only. A nonzero LUN count leaves the disk mutex held until
  * the same task stops USB and calls usb_end. No open files are allowed. */
 unsigned atomcam_storage_usb_begin(void);

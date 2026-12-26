@@ -979,23 +979,24 @@ static void tf_format_publish(atomcam_tf_format_state_t state, bool new_offer)
     __atomic_store_n(&tf_format_token, epoch | (uint32_t)state, __ATOMIC_RELEASE);
 }
 
-static void tf_stop(void)
+static bool tf_stop(void)
 {
     data_clock_hz[DISK_TF] = 0;
-    if (!sector_counts[DISK_TF]) return;
+    if (!sector_counts[DISK_TF]) return true;
     sector_counts[DISK_TF] = 0;
     bk_err_t err = bk_sd_card_deinit();
     if (err != BK_OK) BK_LOGW(TAG, "TF SDIO deinit failed: %d\r\n", (int)err);
+    return err == BK_OK;
 }
 
-static void tf_unmount(void)
+static bool tf_unmount(void)
 {
     tf_format_publish(ATOMCAM_TF_FORMAT_IDLE, false);
-    if (!sector_counts[DISK_TF]) return;
+    if (!sector_counts[DISK_TF]) return true;
     /* The media may already be gone. Invalidate handles without syncing files. */
     (void)f_mount(NULL, ATOMCAM_STORAGE_EXTERNAL, 0);
     BK_LOGI(TAG, "1: unmounted (FatFs)\r\n");
-    tf_stop();
+    return tf_stop();
 }
 
 static bool tf_read_format_probe(void *sector)
@@ -1110,6 +1111,29 @@ void atomcam_storage_log_status(void)
             (unsigned)volumes[DISK_TF].fs_type, (unsigned long)sector_counts[DISK_TF],
             (unsigned)tf_detect_ready, (unsigned)(tf_detect_ready && tf_present()),
             (unsigned)tf_removed, (unsigned)volumes[DISK_TF].id);
+}
+
+bool atomcam_storage_sleep_begin(void)
+{
+    if (!atomcam_storage_try_acquire()) return false;
+    /* Also sync an initialized but unmounted card (e.g. format offered). */
+    if (disk_ioctl(DISK_NAND, CTRL_SYNC, NULL) != RES_OK ||
+        (sector_counts[DISK_TF] && tf_present() && disk_ioctl(DISK_TF, CTRL_SYNC, NULL) != RES_OK)) {
+        atomcam_storage_release();
+        return false;
+    }
+    return true; /* Exclude the hotplug task through deep sleep. */
+}
+
+bool atomcam_storage_sleep_commit(void)
+{
+    if (!tf_unmount() || f_mount(NULL, ATOMCAM_STORAGE_INTERNAL, 0) != FR_OK) return false;
+    /* Both media are SD devices on an unswitched rail. Stop clocks with
+     * U5 deselected; NOR deep-power-down opcodes are not SD commands. */
+    return bk_spi_deinit(NAND_SPI) == BK_OK &&
+           setup_gpio(NAND_CS, true, true) == BK_OK &&
+           setup_gpio(GPIO_2, true, false) == BK_OK &&
+           setup_gpio(GPIO_14, true, false) == BK_OK;
 }
 
 unsigned atomcam_storage_usb_begin(void)

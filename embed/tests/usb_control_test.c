@@ -78,7 +78,11 @@ int main(void)
     struct usb_setup_packet setup = {0xa1, 1, 0x300, 0, 49};
     assert(!control(&setup, &buf, &len) && len == 48 && !memcmp(buf, "ACM2\1" ATOMCAM_BUILD_ID, 6 + strlen(ATOMCAM_BUILD_ID)));
     assert(send(1, "bad") < 0 && send(1, ATOMCAM_BUILD_ID) < 0 && send(3, NEXT) < 0);
+    assert(usb_control_sleep_close() && !opened && send(1, NEXT) < 0);
+    assert(usb_control_open());
+    usb_control_poll(true);
     assert(!send(1, NEXT) && !stored && send(2, "") < 0);
+    assert(!usb_control_sleep_close() && opened);
     if (!setjmp(reset)) { usb_control_poll(true); assert(0); }
     locked = false;
     usb_session_t s = usb_control_boot();

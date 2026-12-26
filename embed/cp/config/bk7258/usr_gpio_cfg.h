@@ -19,7 +19,8 @@ extern "C" {
 #endif
 
 // AtomCam: keep the proven CP UART initialization; defer unused pads.
-// GPIO6 is explicitly acquired by the CP backlight application.
+// Deep sleep: use the active-low shutter, not the SDK's UART RX (GPIO10).
+#define GPIO_STATIC_WAKEUP_SOURCE_MAP {{GPIO_51, GPIO_INT_TYPE_LOW_LEVEL}}
 #define GPIO_DEFAULT_DEV_CONFIG  \
 {\
 	{GPIO_0,  GPIO_SECOND_FUNC_DISABLE, GPIO_DEV_UART1_TXD, GPIO_IO_DISABLE, GPIO_PULL_UP_EN, GPIO_INT_DISABLE, GPIO_INT_TYPE_LOW_LEVEL, GPIO_LOW_POWER_DISCARD_IO_STATUS, GPIO_DRIVER_CAPACITY_3,GPIO_INIT_DISABLE,GPIO_TIME_SHARING_MULTIPLEX_ENABLE},\

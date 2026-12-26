@@ -195,7 +195,11 @@ static bk_err_t panel_init(const void *handle)
 static bk_err_t panel_off(const void *handle)
 {
     const bk_lcd_i80_handle_t *bus = handle;
-    return bus && bus->write_cmd ? bus->write_cmd(0x28, NULL, 0) : BK_FAIL;
+    bk_gpio_set_output_low(LCD_BACKLIGHT_GPIO);
+    if (!bus || !bus->write_cmd || bus->write_cmd(0x28, NULL, 0) != BK_OK) return BK_FAIL;
+    bk_err_t ret = bus->write_cmd(0x10, NULL, 0); /* ST7789 SLPIN */
+    rtos_delay_milliseconds(120);
+    return ret;
 }
 
 static void panel_write_frame(const void *handle)

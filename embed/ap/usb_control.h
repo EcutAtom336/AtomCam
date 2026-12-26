@@ -11,4 +11,5 @@ typedef struct {
 usb_session_t usb_control_boot(void);
 bool usb_control_open(void);
 bool usb_control_close(void);
+bool usb_control_sleep_close(void);
 void usb_control_poll(bool ready);

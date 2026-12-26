@@ -5,8 +5,12 @@
 extern "C" {
 #endif
 
-/* Request the platform's action when Shutter is pressed on the home screen. */
+#ifdef ATOMCAM_EMBEDDED
+/* Called on the UI task after the long Home shutter press is released. */
+void bsp_system_request_sleep(void);
+#else
 void bsp_system_home_back(void);
+#endif
 
 #ifdef __cplusplus
 }

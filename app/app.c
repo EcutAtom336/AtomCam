@@ -15,9 +15,7 @@
 #ifndef ATOMCAM_NO_VIDEO
 #include "bsp_video.h"
 #endif
-#ifndef ATOMCAM_EMBEDDED
 #include "bsp_system.h"
-#endif
 #include "app_config.h"
 #include "camera_ui.h"
 #include "settings_ui.h"
@@ -176,6 +174,9 @@ static void player_open(void)
 static lv_timer_t * shutter_timer = NULL;
 static bool shutter_down = false;
 static bool camera_shutter_pending = false;
+#ifdef ATOMCAM_EMBEDDED
+static bool home_shutter_pending;
+#endif
 static uint32_t shutter_pressed_at;
 
 static void release_preview(void)
@@ -229,6 +230,12 @@ static void shutter_long_press_cb(lv_timer_t * timer)
 {
     LV_UNUSED(timer);
     lv_timer_pause(shutter_timer);
+#ifdef ATOMCAM_EMBEDDED
+    if(home_shutter_pending) {
+        status_bar_set_title("Release shutter to sleep");
+        return;
+    }
+#endif
     if(shutter_down && file_browser_shutter_pending && file_browser_visible) {
         file_browser_shutter_pending = false;
         file_browser_visible = false;
@@ -591,6 +598,22 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         }
         return;
     }
+#ifdef ATOMCAM_EMBEDDED
+    /* Only a press that started on Home can put the device to sleep. */
+    if(home_shutter_pending) {
+        if(key == BSP_KEY_SHUTTER && !pressed) {
+            home_shutter_pending = shutter_down = false;
+            if(shutter_timer) lv_timer_pause(shutter_timer);
+            if(lv_tick_elaps(shutter_pressed_at) < SHUTTER_LONG_PRESS_MS)
+                on_main_ui_feature(MAIN_UI_FEATURE_CAMERA, NULL);
+            else if(photo_saving)
+                status_bar_set_title("Saving photo - retry sleep");
+            else
+                bsp_system_request_sleep();
+        }
+        return;
+    }
+#endif
     /* Consume release after a long press has already exited the browser. */
     if(key == BSP_KEY_SHUTTER && !pressed && shutter_down && !camera_active &&
        !file_browser_shutter_pending) {
@@ -685,8 +708,12 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
                 break;
             case BSP_KEY_SHUTTER:
 #ifdef ATOMCAM_EMBEDDED
-                /* Its release belongs to Home, not to the newly opened camera. */
-                on_main_ui_feature(MAIN_UI_FEATURE_CAMERA, NULL);
+                home_shutter_pending = true;
+                shutter_pressed_at = lv_tick_get();
+                if(shutter_timer) {
+                    lv_timer_reset(shutter_timer);
+                    lv_timer_resume(shutter_timer);
+                }
 #else
                 bsp_system_home_back();
 #endif
@@ -904,6 +931,7 @@ static void app_deinit_full(void)
     main_ui_destroy();
 #ifdef ATOMCAM_EMBEDDED
     atomcam_photo_drain();
+    home_shutter_pending = false;
     photo_requested = photo_saving = preview_waiting = false;
 #endif
     bsp_camera_deinit();

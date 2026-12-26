@@ -73,7 +73,9 @@ static int control(struct usb_setup_packet *setup, uint8_t **buf, uint32_t *len)
     memcpy(&cmd, *buf + 4, sizeof(cmd));
     if (!valid(&cmd)) return -1;
     request = cmd;
-    __atomic_store_n(&state, ACCEPTED, __ATOMIC_RELEASE);
+    unsigned expected = READY;
+    if (!__atomic_compare_exchange_n(&state, &expected, ACCEPTED, false,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return -1;
     *len = 0;
     return 0;
 }
@@ -119,6 +121,17 @@ bool usb_control_close(void)
     registered = opened = false;
     rtos_delay_milliseconds(200); /* Give the host a disconnect before re-enumeration. */
     return true;
+}
+
+bool usb_control_sleep_close(void)
+{
+    if (!opened) return true;
+    /* Race the EP0 handler atomically: never discard an accepted OTA request. */
+    unsigned expected = READY;
+    if (!__atomic_compare_exchange_n(&state, &expected, BUSY, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && expected == ACCEPTED)
+        return false;
+    return usb_control_close();
 }
 
 void usb_control_poll(bool ready)

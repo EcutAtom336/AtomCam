@@ -9,7 +9,13 @@
 #endif
 #include <lvgl.h>
 
+#include <driver/gpio.h>
+#include <driver/pwr_clk.h>
 #include "app.h"
+#include "bsp_system.h"
+#include "bsp_camera.h"
+#include "photo_job.h"
+#include "status_bar.h"
 #include "atomcam_build_id.h"
 #include "bsp_storage.h"
 #include "atomcam_gc2145.h"
@@ -29,6 +35,58 @@
 #define UI_POLL_MS 10
 
 static bk_display_ctlr_handle_t lcd;
+static bool sleep_requested;
+
+void bsp_system_request_sleep(void)
+{
+    sleep_requested = true;
+}
+
+static bool configure_sleep_pins(void)
+{
+    /* CP applies these four levels when it parks the other GPIOs. RESETB
+     * and the backlight gate have board pull-downs; PWDN needs active high. */
+    const gpio_config_t high = {.io_mode = GPIO_OUTPUT_ENABLE, .pull_mode = GPIO_PULL_UP_EN};
+    const gpio_config_t low = {.io_mode = GPIO_OUTPUT_ENABLE, .pull_mode = GPIO_PULL_DOWN_EN};
+    /* The wake pin itself is in the CP GPIO_STATIC_WAKEUP_SOURCE_MAP. */
+    return bk_gpio_register_lowpower_keep_status(GPIO_54, &high) == BK_OK &&
+           bk_gpio_register_lowpower_keep_status(GPIO_3, &high) == BK_OK &&
+           bk_gpio_register_lowpower_keep_status(GPIO_2, &low) == BK_OK &&
+           bk_gpio_register_lowpower_keep_status(GPIO_14, &low) == BK_OK;
+}
+
+static void enter_sleep(void)
+{
+    sleep_requested = false;
+    atomcam_photo_drain();
+    if (!configure_sleep_pins()) {
+        status_bar_set_title("Sleep failed - GPIO setup");
+        return;
+    }
+    if (!atomcam_storage_sleep_begin()) {
+        status_bar_set_title("Sleep failed - check storage");
+        return;
+    }
+    if (!usb_control_sleep_close()) {
+        atomcam_storage_release();
+        status_bar_set_title("USB busy - retry sleep");
+        return;
+    }
+
+    /* No further LVGL or filesystem calls after teardown. Wake is a reset. */
+    bsp_camera_deinit();
+    atomcam_gc2145_shutdown(); /* Also covers boot probe without a camera worker. */
+    if (atomcam_storage_sleep_commit() && bk_display_close(lcd) == AVDK_ERR_OK &&
+        bk_display_delete(lcd) == AVDK_ERR_OK) {
+        BK_LOGI(TAG, "Deep sleep, wake on shutter GPIO51\r\n");
+        if (bk_pm_ap_sleep_mode_set(PM_MODE_DEEP_SLEEP) == BK_OK)
+            rtos_delay_milliseconds(5000); /* Mailbox ACK precedes actual sleep. */
+    }
+    BK_LOGE(TAG, "Deep sleep failed after shutdown; rebooting\r\n");
+    bk_reboot();
+    for (;;) rtos_delay_milliseconds(1000);
+}
+
 static uint8_t *draw_pixels;
 static uint32_t frame_bytes;
 static bool frame_dirty;
@@ -239,7 +297,11 @@ static void ui_task(beken_thread_arg_t arg)
     BK_LOGI(TAG, "Hardware checks complete\r\n");
     usb_session_t session = usb_control_boot();
     if (!app_ready) session.mode = USB_LOCAL;
-    if (session.mode == USB_LOCAL) usb_control_open();
+    if (session.mode == USB_LOCAL) {
+        usb_control_open();
+        if (app_ready && boot_group && bk_pm_deep_sleep_wakeup_source_get() == PM_WAKEUP_SOURCE_INT_GPIO)
+            pending = ATOMCAM_LV_KEY_SHUTTER;
+    }
 
     for (;;) {
         uint32_t delay = lv_timer_handler();
@@ -371,6 +433,7 @@ static void ui_task(beken_thread_arg_t arg)
             BK_LOGI(TAG, "LVGL Home started (GPIO keypad)\r\n");
         }
         atomcam_keypad_poll();
+        if (sleep_requested) enter_sleep();
         present_frame();
         if (delay > UI_POLL_MS) delay = UI_POLL_MS;
         if (usb_luns) atomcam_usb_service(delay);
