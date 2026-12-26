@@ -25,9 +25,10 @@
 #define NAND_SPI_INIT_HZ 250000u
 #define NAND_SPI_XTAL_HZ 26000000u
 #define NAND_SPI_APLL_HZ 98000000u /* SDK SPI APLL setting; nominal */
-#define NAND_SPI_SAFE_BURST 32u
-#define NAND_SPI_FULL_BURST 64u
-#define NAND_SPI_TIMEOUT_MS 5u
+/* A boot-time read probe cannot validate FIFO headroom when camera IRQs
+ * preempt the polling task. Leave space for the entire unattended burst. */
+#define NAND_SPI_BURST 32u
+#define NAND_SPI_TIMEOUT_MS 25u
 #define STORAGE_PROBE_READS 3u
 #define TF_DET    GPIO_8  /* U6 mechanical detect, active low */
 
@@ -68,7 +69,6 @@ static bool nand_write_stream_unknown;
 static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
 static bool nand_spi_initialized;
 static bool nand_spi_fault;
-static unsigned nand_burst = NAND_SPI_SAFE_BURST;
 static atomcam_nand_stats_t nand_stats;
 
 void atomcam_nand_stats_reset(void) { nand_stats = (atomcam_nand_stats_t){0}; }
@@ -105,12 +105,24 @@ static bk_err_t setup_gpio(gpio_id_t pin, bool output, bool idle_high)
     return ret;
 }
 
+static bool nand_spi_timeout(unsigned received, unsigned chunk, unsigned remaining, uint32_t start)
+{
+    uint32_t status = spi_ll_get_interrupt_status(nand_hw);
+    spi_ll_disable_tx(nand_hw);
+    spi_ll_disable_rx(nand_hw);
+    nand_spi_fault = true;
+    BK_LOGW(TAG, "SPI1 timeout %s rx=%u/%u remaining=%u status=0x%08lx elapsed=%u ms\r\n",
+            received < chunk ? "RX" : "TX-finish", received, chunk, remaining,
+            (unsigned long)status, (unsigned)(rtos_get_time() - start));
+    return false;
+}
+
 /* The SDK's basic transfer separates TX and RX; SD needs simultaneous
  * TX/RX with 0xFF on MOSI while reading. Use bounded polling bursts on SPI1. */
 static bool nand_spi_transfer(const uint8_t *tx, uint8_t *rx, unsigned count)
 {
     while (count && !nand_spi_fault) {
-        unsigned chunk = count > nand_burst ? nand_burst : count;
+        unsigned chunk = count > NAND_SPI_BURST ? NAND_SPI_BURST : count;
         spi_ll_clear_tx_fifo(nand_hw);
         spi_ll_clear_rx_fifo(nand_hw);
         spi_ll_clear_tx_finish_int_status(nand_hw);
@@ -120,27 +132,28 @@ static bool nand_spi_transfer(const uint8_t *tx, uint8_t *rx, unsigned count)
         for (unsigned i = 0; i < chunk; ++i) spi_ll_write_byte(nand_hw, tx ? *tx++ : 0xFF);
         spi_ll_enable_tx_rx(nand_hw);
         uint32_t start = rtos_get_time();
-        for (unsigned i = 0; i < chunk; ++i) {
+        unsigned received = 0;
+        for (; received < chunk; ++received) {
             while (!spi_ll_is_rx_fifo_rd_ready(nand_hw)) {
-                if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS) goto timeout;
+                /* A context switch can occur between sampling SPI and
+                 * reading the clock. Never abort on a stale status bit. */
+                if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS &&
+                    !spi_ll_is_rx_fifo_rd_ready(nand_hw))
+                    return nand_spi_timeout(received, chunk, count, start);
             }
             uint8_t byte = (uint8_t)spi_ll_read_byte(nand_hw);
             if (rx) *rx++ = byte;
         }
         while (!spi_ll_is_tx_finish_int_triggered(nand_hw, spi_ll_get_interrupt_status(nand_hw))) {
-            if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS) goto timeout;
+            if (rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS &&
+                !spi_ll_is_tx_finish_int_triggered(nand_hw, spi_ll_get_interrupt_status(nand_hw)))
+                return nand_spi_timeout(received, chunk, count, start);
         }
         spi_ll_disable_tx(nand_hw);
         spi_ll_disable_rx(nand_hw);
         count -= chunk;
     }
     return !nand_spi_fault;
-
-timeout:
-    spi_ll_disable_tx(nand_hw);
-    spi_ll_disable_rx(nand_hw);
-    nand_spi_fault = true;
-    return false;
 }
 
 static uint8_t nand_spi_byte(uint8_t tx)
@@ -304,9 +317,8 @@ static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
     }
 }
 
-static uint32_t init_onboard_nand(void)
+static uint32_t init_onboard_nand(bool conservative)
 {
-    nand_burst = NAND_SPI_SAFE_BURST;
     data_clock_hz[DISK_NAND] = 0;
     bk_err_t ret = nand_spi_init();
     if (ret != BK_OK) {
@@ -386,9 +398,10 @@ static uint32_t init_onboard_nand(void)
      * Do not transfer at that request's rounded rate. With the stock clock
      * sources the fastest legal divider is ~24.5 MHz (also below the card's
      * default-speed limit). Do not retune the shared APLL. */
-    bool apll = bk_spi_set_baud_rate(NAND_SPI, 40000000u) == BK_OK;
+    /* A cold-start retry uses only the fixed crystal, not the shared APLL. */
+    bool apll = !conservative && bk_spi_set_baud_rate(NAND_SPI, 40000000u) == BK_OK;
     unsigned selected = 0, last = 0;
-    for (unsigned target = 40000000u; target >= 5000000u; target -= 5000000u) {
+    for (unsigned target = conservative ? 13000000u : 40000000u; target >= 5000000u; target -= 5000000u) {
         unsigned hz = nand_spi_set_ceiling(target, apll);
         if (hz == last) continue; /* Adjacent targets can map to the same divider. */
         last = hz;
@@ -408,31 +421,8 @@ static uint32_t init_onboard_nand(void)
         if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
             memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return 0;
     }
-    /* Verify both FIFO depths with CS high before attempting full bursts on
-     * the card. A full RX FIFO must deliver all bytes before the timeout. */
-    spi_ll_clear_tx_fifo(nand_hw);
-    bool full = true;
-    for (unsigned i = 0; i < NAND_SPI_FULL_BURST; ++i) {
-        if (!spi_ll_is_tx_fifo_wr_ready(nand_hw)) {
-            full = false;
-            break;
-        }
-        spi_ll_write_byte(nand_hw, 0xFF);
-    }
-    spi_ll_clear_tx_fifo(nand_hw);
-    nand_burst = NAND_SPI_FULL_BURST;
-    full = full && nand_spi_transfer(NULL, NULL, NAND_SPI_FULL_BURST);
-    for (unsigned i = 0; full && i < STORAGE_PROBE_READS; ++i) {
-        full = nand_read_data(17, 0, probe_readback, SECTOR_SIZE) &&
-               !memcmp(probe_reference, probe_readback, SECTOR_SIZE);
-    }
-    if (!full) {
-        nand_burst = NAND_SPI_SAFE_BURST;
-        nand_spi_fault = false;
-        if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
-            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return 0;
-    }
-    BK_LOGI(TAG, "SD NAND SPI1 burst=%u bytes\r\n", nand_burst);
+    BK_LOGI(TAG, "SD NAND SPI1 burst=%u bytes, poll timeout=%u ms\r\n",
+            NAND_SPI_BURST, NAND_SPI_TIMEOUT_MS);
     data_clock_hz[DISK_NAND] = selected;
     BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
             (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, selected);
@@ -567,6 +557,7 @@ static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
     /* A successful last block already waited for ready. On failure, wait
      * independently of the photo deadline before issuing the stop token. */
     bool stopped = !nand_spi_fault && (done == count || nand_program_ready(true));
+    bool stop_attempted = stopped;
     if (stopped) {
         (void)nand_spi_byte(SD_MULTI_WRITE_STOP);
         (void)nand_spi_byte(0xFF);
@@ -575,7 +566,9 @@ static DRESULT nand_write_batch(LBA_t sector, const uint8_t *data, UINT count)
     nand_spi_end();
     if (!stopped || nand_spi_fault) {
         nand_write_stream_unknown = true;
-        BK_LOGW(TAG, "SD NAND CMD25 stop failed; reboot required before further I/O\r\n");
+        BK_LOGW(TAG, "SD NAND CMD25 unsafe: LBA=%lu blocks=%u/%u response=0x%02x stop_attempted=%u SPI_fault=%u; reboot required\r\n",
+                (unsigned long)sector, done, count, (unsigned)response,
+                (unsigned)stop_attempted, (unsigned)nand_spi_fault);
         return RES_ERROR;
     }
     if (done != count) {
@@ -733,7 +726,7 @@ DSTATUS disk_status(BYTE drive)
 
 DSTATUS disk_initialize(BYTE drive)
 {
-    if (drive == DISK_NAND && !sector_counts[drive]) sector_counts[drive] = init_onboard_nand();
+    if (drive == DISK_NAND && !sector_counts[drive]) sector_counts[drive] = init_onboard_nand(false);
     /* Only the detect task can initialize TF and register a fresh volume. */
     return disk_status(drive);
 }
@@ -1018,6 +1011,18 @@ atomcam_storage_volume_status_t atomcam_storage_volume(unsigned drive, const FAT
     return ATOMCAM_VOLUME_MOUNTED;
 }
 
+void atomcam_storage_log_status(void)
+{
+    /* Preserve the removal latch; this is a snapshot, not a mount attempt. */
+    BK_LOGW(TAG, "Photo disks: NAND fs=%u sectors=%lu stream_unknown=%u wp=%u SPI_fault=%u\r\n",
+            (unsigned)volumes[DISK_NAND].fs_type, (unsigned long)sector_counts[DISK_NAND],
+            (unsigned)nand_write_stream_unknown, (unsigned)nand_write_protected, (unsigned)nand_spi_fault);
+    BK_LOGW(TAG, "Photo disks: TF fs=%u sectors=%lu detect=%u present=%u removed=%u mount_id=%u\r\n",
+            (unsigned)volumes[DISK_TF].fs_type, (unsigned long)sector_counts[DISK_TF],
+            (unsigned)tf_detect_ready, (unsigned)(tf_detect_ready && tf_present()),
+            (unsigned)tf_removed, (unsigned)volumes[DISK_TF].id);
+}
+
 static void tf_monitor(void *arg)
 {
     (void)arg;
@@ -1088,6 +1093,38 @@ static atomcam_tf_boot_status_t tf_probe_at_boot(void)
     return tf_mount();
 }
 
+/* Boot screen only. Failed mount_volume calls unregister the FATFS object.
+ * Never reset a mounted filesystem or a card with an uncertain write. */
+static bool mount_internal_boot(bool retry_only, uint32_t *clock_hz)
+{
+    *clock_hz = 0;
+    if (!atomcam_storage_acquire()) return false;
+    FRESULT ret = FR_NOT_READY;
+    if (volumes[DISK_NAND].fs_type) {
+        if (atomcam_storage_volume(DISK_NAND, NULL) == ATOMCAM_VOLUME_MOUNTED) ret = FR_OK;
+    } else if (!nand_write_stream_unknown) {
+        for (unsigned attempt = 0; attempt < (retry_only ? 1u : 3u); ++attempt) {
+            bool safe = retry_only || attempt != 0;
+            if (attempt) rtos_delay_milliseconds(100u * attempt);
+            /* Force fresh identification even if the last failure happened
+             * after CMD58, e.g. during filesystem reads at the data clock. */
+            sector_counts[DISK_NAND] = init_onboard_nand(safe);
+            ret = sector_counts[DISK_NAND] ? mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL) : FR_NOT_READY;
+            BK_LOGI(TAG, "SD NAND boot attempt=%u clock=%s FatFs=%d\r\n",
+                    attempt + 1, safe ? "XTAL" : "auto", (int)ret);
+            if (ret == FR_OK || (ret != FR_NOT_READY && ret != FR_DISK_ERR)) break;
+        }
+    }
+    if (ret == FR_OK) *clock_hz = data_clock_hz[DISK_NAND];
+    atomcam_storage_release();
+    return ret == FR_OK;
+}
+
+bool atomcam_storage_retry_internal(uint32_t *clock_hz)
+{
+    return clock_hz && mount_internal_boot(true, clock_hz);
+}
+
 atomcam_storage_boot_result_t atomcam_storage_boot(void)
 {
     atomcam_storage_boot_result_t result = {.tf = ATOMCAM_TF_UNAVAILABLE};
@@ -1096,11 +1133,7 @@ atomcam_storage_boot_result_t atomcam_storage_boot(void)
         BK_LOGE(TAG, "storage mutex init failed: %d\r\n", (int)ret);
         return result;
     }
-    if (atomcam_storage_acquire()) {
-        result.internal_mounted = mount_volume(DISK_NAND, ATOMCAM_STORAGE_INTERNAL) == FR_OK;
-        result.internal_clock_hz = data_clock_hz[DISK_NAND];
-        atomcam_storage_release();
-    }
+    result.internal_mounted = mount_internal_boot(false, &result.internal_clock_hz);
     ret = setup_gpio(TF_DET, false, false);
     if (ret != BK_OK) {
         BK_LOGW(TAG, "TF detect GPIO8 setup failed: %d\r\n", (int)ret);

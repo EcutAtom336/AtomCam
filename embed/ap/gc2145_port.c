@@ -131,9 +131,8 @@ void gc2145_port_mismatch(uint8_t reg, uint8_t actual, uint8_t expected)
     BK_LOGW(TAG, "GC2145 register 0x%02X=0x%02X expected 0x%02X\r\n", reg, actual, expected);
 }
 
-bk_err_t atomcam_gc2145_boot(void)
+static bk_err_t boot_once(void)
 {
-    if (sensor_initialized) return BK_OK;
     const char *stage;
     bk_err_t ret = prepare_sensor(&stage);
     if (ret != BK_OK) {
@@ -173,6 +172,20 @@ bk_err_t atomcam_gc2145_boot(void)
         BK_LOGI(TAG, "GC2145 clock F8=0x%02X FA=0x%02X\r\n", (unsigned)pll, (unsigned)div);
     sensor_initialized = true;
     return BK_OK;
+}
+
+bk_err_t atomcam_gc2145_boot(void)
+{
+    if (sensor_initialized) return BK_OK;
+    bk_err_t ret = boot_once();
+    if (ret == BK_OK) return BK_OK;
+    /* boot_once releases I2C and asserts PWDN/RESETB on failure. Retry
+     * the entire sequence rather than continuing a partial register table. */
+    BK_LOGW(TAG, "GC2145 boot failed (%d), retrying after 100 ms\r\n", (int)ret);
+    rtos_delay_milliseconds(100);
+    ret = boot_once();
+    BK_LOGI(TAG, "GC2145 boot retry result=%d\r\n", (int)ret);
+    return ret;
 }
 
 void atomcam_gc2145_shutdown(void)

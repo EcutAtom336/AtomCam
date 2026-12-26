@@ -190,16 +190,11 @@ static void ui_task(beken_thread_arg_t arg)
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
     boot_result(keys, "Keypad", boot_group ? "Ready" : "Unavailable", boot_group != NULL);
     if (boot_group) {
-        if (app_ready) {
-            lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
-            lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &confirmed);
-            lv_group_add_obj(boot_group, boot);
-            lv_indev_set_group(keypad, boot_group);
-            lv_label_set_text(prompt, "Press shutter to enter Home");
-        } else {
-            lv_label_set_text(prompt, "Cannot continue: SD NAND unavailable");
-            BK_LOGW(TAG, "Application requires internal storage\r\n");
-        }
+        lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+        lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &confirmed);
+        lv_group_add_obj(boot_group, boot);
+        lv_indev_set_group(keypad, boot_group);
+        lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
     } else {
         if (keypad) lv_indev_delete(keypad);
         keypad = NULL;
@@ -214,6 +209,17 @@ static void ui_task(beken_thread_arg_t arg)
         uint32_t delay = lv_timer_handler();
         if (confirmed) {
             confirmed = false;
+            if (!app_ready) {
+                lv_label_set_text(prompt, "Retrying SD NAND...");
+                lv_refr_now(display);
+                present_frame();
+                app_ready = atomcam_storage_retry_internal(&storage.internal_clock_hz) &&
+                            bsp_storage_init() == 0;
+                boot_storage_result(nand, "SD NAND", app_ready ? "Mounted" : "Mount failed",
+                                    app_ready, storage.internal_clock_hz);
+                lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
+                continue; /* Require a new key press to dismiss the check. */
+            }
             lv_indev_set_group(keypad, NULL);
             lv_indev_delete(keypad);
             lv_group_delete(boot_group);

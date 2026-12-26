@@ -10,9 +10,16 @@
 #define SECTORS 4096
 static BYTE media[2][SECTORS][512];
 static FATFS fs[2];
-static bool fail_write;
+static bool fail_write, nand_offline;
 
-DSTATUS disk_status(BYTE d) { return d < 2 ? 0 : STA_NOINIT; }
+atomcam_storage_volume_status_t atomcam_storage_volume(unsigned drive, const FATFS **out)
+{
+    bool ready = drive < 2 && fs[drive].fs_type && !(drive == 0 && nand_offline);
+    if (out) *out = ready ? &fs[drive] : NULL;
+    return ready ? ATOMCAM_VOLUME_MOUNTED : ATOMCAM_VOLUME_ERROR;
+}
+
+DSTATUS disk_status(BYTE d) { return d < 2 && !(d == 0 && nand_offline) ? 0 : STA_NOINIT; }
 DSTATUS disk_initialize(BYTE d) { return disk_status(d); }
 DRESULT disk_read(BYTE d, BYTE *data, LBA_t sector, UINT count)
 {
@@ -92,14 +99,21 @@ int main(void)
     fail_write = true; /* Re-entry and first capture use the prepared ranges. */
     assert(photo_prepare_ids(0, fs[0].id, dir[0]) == FR_OK);
     expect(0, 100000);
+    nand_offline = true; /* Already-reserved TF numbers need no NAND access. */
     expect(1, 0);
     assert(photo_prepare_ids(1, fs[1].id, dir[1]) == FR_OK);
     for (unsigned i = 1; i < 8; ++i) expect(1, i);
+    unsigned blocked;
+    assert(photo_reserve_id(1, fs[1].id, dir[1], &blocked) == FR_NOT_READY);
+    nand_offline = false;
     fail_write = false;
     expect(1, 8);
     assert(f_unlink("0:/photo/IMG99999.BMP") == FR_OK);
     mount_disk(0, false);
     mount_disk(1, true); /* Blank replacement card. */
+    nand_offline = true;
+    assert(photo_reserve_id(1, fs[1].id, dir[1], &blocked) == FR_NOT_READY);
+    nand_offline = false;
     expect(0, 100008); /* Remount abandons the tail of each reservation. */
     expect(1, 16);
     mount_disk(1, true);

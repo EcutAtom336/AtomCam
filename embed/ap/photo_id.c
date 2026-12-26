@@ -105,7 +105,11 @@ FRESULT photo_prepare_ids(unsigned drive, WORD mount_id, const char *dir)
         FRESULT ret = scan_directory(drive, mount_id, dir);
         if (ret != FR_OK) return ret;
     }
+    /* An already-synced range belongs to this target mount. A TF capture
+     * needs the onboard volume only when reserving another range. */
     if (cache[drive].next < cache[drive].limit) return FR_OK;
+    if (atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) != ATOMCAM_VOLUME_MOUNTED)
+        return FR_NOT_READY;
     FIL file;
     FRESULT ret = f_open(&file, counters[drive], FA_READ | FA_WRITE | FA_OPEN_ALWAYS);
     if (ret != FR_OK) return ret;

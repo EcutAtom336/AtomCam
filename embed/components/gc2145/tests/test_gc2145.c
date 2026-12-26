@@ -79,7 +79,7 @@ int main(void)
         assert(regs[GC2145_SUBSAMPLE] == s[2]);
     }
     assert(gc2145_init(1600, 1200, GC2145_YUYV) == 0);
-    assert(regs[0xf8] == 0x82 && regs[0xfa] == 0);
+    assert(regs[0xf8] == 0x84 && regs[0xfa] == 0);
     assert(pair(0x05) == 0x156 && pair(0x07) == 0x80);
     assert(pair(GC2145_ROW) == 0 && pair(GC2145_COL) == 0);
     assert(regs[GC2145_SUBSAMPLE] == 0x11 && regs[GC2145_FORMAT] == 2);

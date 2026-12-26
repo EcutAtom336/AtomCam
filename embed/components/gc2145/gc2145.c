@@ -115,10 +115,10 @@ static int configure(unsigned w, unsigned h, gc2145_format_t format, bool reset)
     if (reset) TRY(load_defaults());
     TRY(gc2145_port_write(GC2145_PAGE, 0));
     /* Keep the BK7258 UXGA blanking and AEC table, but explicitly set the
-     * PLL as well. The inherited 0x84 overruns the DVP FIFO under LCD load.
-     * Use the SDK's lower DVP PLL setting with the same 24 MHz MCLK. */
+     * PLL explicitly for the 24 MHz MCLK. Direct JPEG with sampled preview
+     * ran at 11 fps with 0x82 and 14.7 fps with 0x83. */
     if (w == SENSOR_W && h == SENSOR_H) {
-        TRY(gc2145_port_write(0xf8, 0x82));
+        TRY(gc2145_port_write(0xf8, 0x84));
         TRY(gc2145_port_write(0xfa, 0x00));
         TRY(gc2145_port_write(0x1c, 0x05));
         TRY(write_pair(0x05, 0x0156)); /* horizontal blanking */

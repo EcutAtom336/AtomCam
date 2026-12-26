@@ -65,32 +65,36 @@ static FRESULT write_jpeg(FIL *file, const uint8_t *data, uint32_t size, save_cl
 /* Storage lock is held for the whole transaction (including cleanup). This
  * serializes naming and media metadata against other callers and TF remount. */
 static FRESULT create_staging_file(unsigned drive, FIL *file, char *path, char *tmp,
-                                   save_clock_t clock)
+                                   save_clock_t clock, const char **stage)
 {
     char dir[PATH_BYTES];
     (void)snprintf(dir, sizeof(dir), "%u:/photo", drive);
+    *stage = "mkdir photo";
     FRESULT ret = f_mkdir(dir);
     if (ret == FR_EXIST) {
         FILINFO info;
+        *stage = "stat photo";
         ret = f_stat(dir, &info);
         if (ret == FR_OK && !(info.fattrib & AM_DIR)) ret = FR_NO_PATH;
     }
     if (ret != FR_OK) return ret;
 
     const FATFS *fs;
-    if (atomcam_storage_volume(drive, &fs) != ATOMCAM_VOLUME_MOUNTED ||
-        atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) != ATOMCAM_VOLUME_MOUNTED)
-        return FR_NOT_READY;
+    *stage = "target volume";
+    if (atomcam_storage_volume(drive, &fs) != ATOMCAM_VOLUME_MOUNTED) return FR_NOT_READY;
     for (;;) {
         if (save_timed_out(clock)) return FR_TIMEOUT;
         unsigned id;
+        *stage = "reserve ID";
         ret = photo_reserve_id(drive, fs->id, dir, &id);
         if (ret != FR_OK) return ret;
         (void)snprintf(path, PATH_BYTES, "%u:/photo/IMG%05u.JPG", drive, id);
+        *stage = "stat JPG";
         ret = f_stat(path, NULL);
         if (ret == FR_OK) continue;
         if (ret != FR_NO_FILE) return ret;
         (void)snprintf(tmp, PATH_BYTES, "%u:/photo/IMG%05u.TMP", drive, id);
+        *stage = "open TMP";
         ret = f_open(file, tmp, FA_CREATE_NEW | FA_WRITE);
         if (ret != FR_EXIST) return ret;
         /* A previous removal/power loss may have left a temporary file.
@@ -134,14 +138,14 @@ void atomcam_photo_prepare_on(int preference)
     unsigned drive = photo_drive(preference);
     const FATFS *fs;
     FRESULT ret = FR_NOT_READY;
-    if (atomcam_storage_volume(drive, &fs) == ATOMCAM_VOLUME_MOUNTED &&
-        atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED) {
+    if (atomcam_storage_volume(drive, &fs) == ATOMCAM_VOLUME_MOUNTED) {
         char dir[PATH_BYTES];
         (void)snprintf(dir, sizeof(dir), "%u:/photo", drive);
         atomcam_storage_limit_io(started, drive == ATOMCAM_STORAGE_INTERNAL_DRIVE
                                           ? PHOTO_NAND_BUDGET_MS : PHOTO_TF_BUDGET_MS);
         ret = photo_prepare_ids(drive, fs->id, dir);
     }
+    if (ret != FR_OK) atomcam_storage_log_status();
     atomcam_storage_release();
     BK_LOGI(TAG, "Photo ID prepare %u: FatFs=%d (%u ms)\r\n", drive, (int)ret,
             (unsigned)(rtos_get_time() - started));
@@ -174,9 +178,8 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
     FRESULT ret = FR_NOT_READY;
     if (atomcam_storage_volume(drive, NULL) == ATOMCAM_VOLUME_MOUNTED) {
         FIL file;
-        stage = "create";
         uint32_t phase_started = rtos_get_time();
-        ret = create_staging_file(drive, &file, path, tmp, clock);
+        ret = create_staging_file(drive, &file, path, tmp, clock, &stage);
         create_ms = rtos_get_time() - phase_started;
         if (ret == FR_OK) {
             stage = "write";
@@ -223,6 +226,7 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
             }
         }
     }
+    if (ret != FR_OK) atomcam_storage_log_status();
     const atomcam_nand_stats_t stats = atomcam_nand_stats();
     atomcam_storage_release();
 

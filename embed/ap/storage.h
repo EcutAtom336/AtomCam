@@ -31,6 +31,8 @@ typedef struct {
 
 /* Probe/mount both volumes, then start the TF hotplug monitor. No media writes. */
 atomcam_storage_boot_result_t atomcam_storage_boot(void);
+/* Hardware check only: retry the internal volume without restarting TF monitoring. */
+bool atomcam_storage_retry_internal(uint32_t *clock_hz);
 
 typedef enum {
     ATOMCAM_TF_FORMAT_IDLE, ATOMCAM_TF_FORMAT_OFFERED, ATOMCAM_TF_FORMAT_QUEUED,
@@ -55,6 +57,9 @@ bool atomcam_storage_try_acquire(void);
  * An already-running sector transfer finishes or hits its driver timeout. */
 void atomcam_storage_limit_io(uint32_t started_ms, uint32_t budget_ms);
 void atomcam_storage_release(void);
+
+/* Log both drives without issuing media I/O. Hold the storage lock. */
+void atomcam_storage_log_status(void);
 
 /* Per-save counters, accessed only under the storage lock. */
 typedef struct {
