@@ -258,8 +258,14 @@ def transfer(port, target=None, data=None):
         if storage(port) != (disk, volume) or attr(disk, 'diskseq') != identity:
             raise RuntimeError('内置盘已变更，停止操作')
 
-    if not os.access(DEV / disk.name, os.R_OK | os.W_OK):
-        raise PermissionError(f'无法弹出 {DEV / disk.name}，未复制升级包')
+    # 设备节点可能先于 uaccess ACL 就绪；等待期间不能接受同名替换盘。
+    device = DEV / disk.name
+    deadline = time.monotonic() + 5
+    while not os.access(device, os.R_OK | os.W_OK):
+        if time.monotonic() >= deadline:
+            raise PermissionError(f'等待 5 秒后仍无整盘 {device} 的读写权限，未复制升级包。请检查 getfacl {device}')
+        time.sleep(.25)
+        verify()
     if handoff:
         verify()
         if mountpoint(volume):

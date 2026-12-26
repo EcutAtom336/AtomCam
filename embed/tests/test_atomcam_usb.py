@@ -154,6 +154,25 @@ class UsbTest(unittest.TestCase):
             usb.transfer('p', ID, package())
         self.assertEqual(events, ['mount', 'unmount', 'eject'])
 
+    def test_disk_acl_wait(self):
+        disk = Path('mock')
+        with patch.object(usb.shutil, 'which', return_value=None), patch.object(usb.time, 'sleep') as sleep, \
+                patch.object(usb, 'storage', return_value=(disk, disk)), patch.object(usb, 'attr', return_value='5'), \
+                patch.object(usb.os, 'access', side_effect=[False, True]), \
+                patch.object(usb, 'mountpoint', return_value=None), patch.object(usb, 'eject') as eject:
+            usb.transfer('p')
+            sleep.assert_called_once()
+            eject.assert_called_once()
+
+    def test_disk_acl_timeout(self):
+        disk = Path('mock')
+        with patch.object(usb.shutil, 'which', return_value=None), patch.object(usb, 'wait', return_value=(disk, disk)), \
+                patch.object(usb, 'attr', return_value='5'), patch.object(usb.os, 'access', return_value=False), \
+                patch.object(usb.time, 'monotonic', side_effect=[0, 5]), patch.object(usb, 'mountpoint') as mountpoint:
+            with self.assertRaisesRegex(PermissionError, '整盘 /dev/mock'):
+                usb.transfer('p', ID, package())
+            mountpoint.assert_not_called()
+
     def test_existing_storage_ota(self):
         port = self.root
         with patch.object(sys, 'argv', ['ota', '--build']), patch.object(usb.subprocess, 'run') as build, \
