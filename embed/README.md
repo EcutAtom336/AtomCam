@@ -1,6 +1,6 @@
 # AtomCam BK7258 SMP 应用固件
 
-基于 `bk_avdk_smp` `release/v3.1.1.9` 的 `demo/hello`。包括 CP + SMP AP；分区表仍沿用 Hello 示例，不能与旧 IDK 工程的启动镜像混用。
+基于 `bk_avdk_smp` `release/v3.1.1.9` 的 `demo/hello`。包括 CP + SMP AP；启动 NOR 使用本项目的 8 MiB 分区表，不能与旧 IDK 工程的启动镜像混用。
 
 ## GPIO 策略及验证状态
 
@@ -189,6 +189,12 @@ make -C embed bk7258 \
 本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。首次全量链接后需从构建日志中分别恢复 AP/CP 的 `Memory region` 输出到对应构建目录的 `app_memory.txt`，再执行上述命令完成构建摘要及打包；切勿把旧镜像的内存用量当成新构建结果。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
 
 应用版固件已交叉编译并打包，产物为 `embed/build/bk7258/embed/package/all-app.bin`。此前版本的横屏显示已在实板确认，本版 DVP、实体按键和读写流程仍需上板验证。
+
+## 启动 NOR 分区与迁移
+
+以 `partitions/bk7258/auto_partitions.csv` 为准。8 MiB NOR 上 Bootloader、CP、AP 起址不变，AP 扩至 3264 KiB（扣除 CRC 后可用 3072 KiB）。OTA 移至 `0x495000`，容量 3060 KiB；`usr_config` 移至 `0x792000`，容量 60 KiB。`0x7A1000` 起预留 356 KiB，尾部 EasyFlash、RF 和网络分区不变。
+
+**从旧 Hello 布局迁移时，先备份需要保留的旧 `usr_config`（`0x3EB000` 起 60 KiB），再通过 UART 从 `0x0` 烧录包含新 Bootloader 的完整 `all-app.bin`，不要直接用 OTA 包切换布局。** 旧 OTA 和 `usr_config` 地址已划入 AP，数据不会自动迁移。切换分区后应全量重建并核对 `package/build_summary.txt`。
 
 ## WCH-Link UART 烧录
 
