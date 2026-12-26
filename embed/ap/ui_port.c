@@ -34,6 +34,7 @@ static struct {
  * displayed. Its release callback can run in the LCD interrupt. */
 static bk_err_t release_frame(void *frame)
 {
+    atomcam_lcd_replacement_done();
     for (unsigned i = 0; i < LCD_BUFFER_COUNT; ++i) {
         if (slots[i].frame == frame) {
             return rtos_set_semaphore(&slots[i].available);
@@ -53,6 +54,22 @@ static void lvgl_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pi
     lv_display_flush_ready(display);
 }
 
+/* Reproduce MADCTL=0xA0 (MY|MV) in RAM: landscape (x,y) becomes
+ * native (y,319-x). Tile the transpose for locality on both PSRAM buffers. */
+static void copy_native(uint16_t *dst, const uint16_t *src)
+{
+    enum { W = 320, H = 240, TILE = 16 };
+    for (unsigned y = 0; y < H; y += TILE) {
+        for (unsigned x = 0; x < W; x += TILE) {
+            for (unsigned i = 0; i < TILE; ++i) {
+                uint16_t *row = dst + (W - 1 - x - i) * H + y;
+                for (unsigned j = 0; j < TILE; ++j)
+                    row[j] = src[(y + j) * W + x + i];
+            }
+        }
+    }
+}
+
 static void present_frame(void)
 {
     if (!frame_dirty) return;
@@ -60,7 +77,7 @@ static void present_frame(void)
     for (unsigned i = 0; i < LCD_BUFFER_COUNT; ++i) {
         if (rtos_get_semaphore(&slots[i].available, BEKEN_NO_WAIT) != BK_OK) continue;
         frame_buffer_t *frame = slots[i].frame;
-        memcpy(frame->frame, draw_pixels, frame_bytes);
+        copy_native((uint16_t *)frame->frame, (const uint16_t *)draw_pixels);
 #if CONFIG_CACHE_ENABLE
         flush_dcache(frame->frame, frame_bytes);
 #endif
@@ -68,7 +85,7 @@ static void present_frame(void)
         if (ret == AVDK_ERR_OK) {
             frame_dirty = false;
         } else {
-            release_frame(frame);
+            rtos_set_semaphore(&slots[i].available);
             BK_LOGE(TAG, "LCD frame submit failed: %d\r\n", ret);
         }
         return;
@@ -147,8 +164,8 @@ static void ui_task(beken_thread_arg_t arg)
     for (unsigned i = 0; i < LCD_BUFFER_COUNT; ++i) {
         slots[i].frame = frame_buffer_display_malloc(frame_bytes);
         if (slots[i].frame == NULL) goto fail_lcd;
-        slots[i].frame->width = width;
-        slots[i].frame->height = height;
+        slots[i].frame->width = height;
+        slots[i].frame->height = width;
         slots[i].frame->fmt = ATOMCAM_LCD_FRAME_FORMAT;
         if (rtos_init_semaphore_ex(&slots[i].available, 1, 1) != BK_OK) goto fail_lcd;
     }

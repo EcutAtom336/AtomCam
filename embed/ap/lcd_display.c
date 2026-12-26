@@ -3,6 +3,7 @@
 #include <components/system.h>
 #include <media_service.h>
 #include <driver/gpio.h>
+#include <driver/aon_rtc.h>
 #include <driver/lcd_types.h>
 #include <driver/pwr_clk.h>
 #include <os/os.h>
@@ -12,13 +13,12 @@
 
 #define TAG "AtomCam LCD"
 #define LCD_BACKLIGHT_GPIO GPIO_6
-#define PANEL_WIDTH 320
-#define PANEL_HEIGHT 240
+#define PANEL_WIDTH 240
+#define PANEL_HEIGHT 320
 #define CMD_RAMWR 0x2C
 #define PANEL_INIT_MAX_PARAMS 14
 
-/* ZJY280KP-IF36 vendor I8080 example, USE_HORIZONTAL=3. Panel registers
- * and the BK controller/frame stride must agree on the landscape geometry. */
+/* Native GRAM rows follow the gate scan. LVGL stays in landscape. */
 static const struct {
     uint8_t cmd;
     uint8_t count;
@@ -27,7 +27,7 @@ static const struct {
 } panel_init_steps[] = {
     {0x01, 0, 150, {0}},                         /* SWRESET */
     {0x11, 0, 120, {0}},                         /* SLPOUT */
-    {0x36, 1, 0, {0xA0}},                        /* MADCTL: reversed landscape, RGB */
+    {0x36, 1, 0, {0x00}},                        /* MADCTL: native, RGB */
     {0x3A, 1, 0, {0x05}},                        /* COLMOD: 16-bit MCU pixels */
     {0xB2, 5, 0, {0x0C, 0x0C, 0x00, 0x33, 0x33}},
     {0xB7, 1, 0, {0x46}},                        /* Gate voltage */
@@ -53,6 +53,123 @@ static const struct {
 /* SDK mcu_display_ctlr_open() does not propagate the panel callback status. */
 static bool panel_ready;
 
+/* SDK clock selection, not measured WR. */
+#ifndef ATOMCAM_LCD_MHZ
+#define ATOMCAM_LCD_MHZ 30
+#endif
+#define LCD_CLOCK_ENUM(mhz) LCD_##mhz##M
+#define LCD_CLOCK(mhz) LCD_CLOCK_ENUM(mhz)
+
+/* BK7258 gpio_ll_set_io_mode: bits 3:2 = 00 output, 11 input;
+ * bit 1 is the output latch. Switch mux and direction in one write. */
+enum { PIN_CS = GPIO_22, PIN_RS = GPIO_24, PIN_WR = GPIO_25, PIN_RD = GPIO_26,
+       PIN_LOW = 0, PIN_HIGH = 2, PIN_INPUT = 12 };
+
+static void bus_delay(void)
+{
+    for (volatile unsigned i = 0; i < 128; ++i) { }
+}
+
+static uint16_t read_scanline(void)
+{
+    bk_gpio_set_value(PIN_RS, PIN_LOW);
+    for (unsigned bit = 0; bit < 8; ++bit)
+        bk_gpio_set_value(GPIO_47 - bit, ((0x45u >> bit) & 1u) ? PIN_HIGH : PIN_LOW);
+    bk_gpio_set_value(PIN_CS, PIN_LOW);
+    bk_gpio_set_value(PIN_WR, PIN_LOW);
+    bus_delay();
+    bk_gpio_set_value(PIN_WR, PIN_HIGH);
+    bus_delay();
+    for (unsigned bit = 0; bit < 8; ++bit)
+        bk_gpio_set_value(GPIO_47 - bit, PIN_INPUT);
+    bk_gpio_set_value(PIN_RS, PIN_HIGH);
+    uint16_t line = 0;
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        bk_gpio_set_value(PIN_RD, PIN_LOW);
+        bus_delay();
+        if (cycle != 0) { /* dummy, MSB, LSB */
+            for (unsigned pin = GPIO_40; pin <= GPIO_47; ++pin)
+                line = (line << 1) | (bk_gpio_get_value(pin) & 1u);
+        }
+        bk_gpio_set_value(PIN_RD, PIN_HIGH);
+        bus_delay();
+    }
+    bk_gpio_set_value(PIN_CS, PIN_HIGH);
+    return line;
+}
+
+/* Borrow only between transfers. Leave RESET (P23) alone. */
+static const gpio_id_t pins[] = { PIN_CS, PIN_RD, PIN_WR, PIN_RS,
+    GPIO_40, GPIO_41, GPIO_42, GPIO_43, GPIO_44, GPIO_45, GPIO_46, GPIO_47 };
+enum { PIN_COUNT = sizeof(pins) / sizeof(pins[0]) };
+
+static void begin_read(uint32_t *saved)
+{
+    for (unsigned i = 0; i < PIN_COUNT; ++i) {
+        saved[i] = bk_gpio_get_value(pins[i]);
+        bk_gpio_set_value(pins[i], i < 4 ? PIN_HIGH : PIN_INPUT);
+    }
+}
+
+static void end_read(const uint32_t *saved)
+{
+    /* Restore CS last, with RD high during data bus turnaround. */
+    for (unsigned i = PIN_COUNT; i > 0; --i)
+        bk_gpio_set_value(pins[i - 1], saved[i - 1]);
+}
+
+static void probe_scanline(void)
+{
+    uint32_t saved[PIN_COUNT];
+    begin_read(saved);
+    uint16_t samples[16];
+    uint32_t start = bk_aon_rtc_get_us();
+    for (unsigned i = 0; i < 16; ++i) {
+        if (i) rtos_delay_milliseconds(2);
+        samples[i] = read_scanline();
+    }
+    uint32_t elapsed = (uint32_t)bk_aon_rtc_get_us() - start;
+    end_read(saved);
+    for (unsigned i = 0; i < 16; i += 8) {
+        BK_LOGI(TAG, "GSCAN %u us [%u]: %u %u %u %u %u %u %u %u\r\n",
+                elapsed, i, samples[i], samples[i+1], samples[i+2], samples[i+3],
+                samples[i+4], samples[i+5], samples[i+6], samples[i+7]);
+    }
+}
+
+/* At 30M one write takes ~10.9 ms vs ~15.8 ms of active scan.
+ * Start late in the previous scan, so the writer stays behind it but
+ * ahead of the next one. SDK serializes RAMWR callbacks in its LCD task. */
+static bool wait_scan_window(void)
+{
+    uint32_t saved[PIN_COUNT];
+    uint32_t start = bk_aon_rtc_get_us();
+    begin_read(saved);
+    bool ready = false;
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        uint32_t before = bk_aon_rtc_get_us();
+        if (before - start >= 22000u) break;
+        uint16_t line = read_scanline();
+        if (line >= 344) break;
+        if (line >= 286 && line <= 334) {
+            if ((uint32_t)bk_aon_rtc_get_us() - before > 300u) continue;
+            ready = true;
+            break;
+        }
+        rtos_delay_milliseconds(line < 230 ? 2 : 1);
+    }
+    end_read(saved);
+    return ready;
+}
+
+static volatile uint32_t ramwr_us, transfer_us;
+
+void atomcam_lcd_replacement_done(void)
+{
+    /* SDK releases the previous frame at the replacement frame's EOF. */
+    transfer_us = (uint32_t)bk_aon_rtc_get_us() - ramwr_us;
+}
+
 static bk_err_t panel_init(const void *handle)
 {
     const bk_lcd_i80_handle_t *bus = handle;
@@ -70,6 +187,7 @@ static bk_err_t panel_init(const void *handle)
         }
         if (panel_init_steps[i].delay_ms) rtos_delay_milliseconds(panel_init_steps[i].delay_ms);
     }
+    probe_scanline();
     panel_ready = true;
     return BK_OK;
 }
@@ -83,13 +201,31 @@ static bk_err_t panel_off(const void *handle)
 static void panel_write_frame(const void *handle)
 {
     const bk_lcd_i80_handle_t *bus = handle;
-    if (bus && bus->write_cmd) bus->write_cmd(CMD_RAMWR, NULL, 0);
+    if (!bus || !bus->write_cmd) return;
+    static unsigned count;
+    static uint32_t sum, peak, misses, wait_peak;
+    uint32_t us = transfer_us;
+    transfer_us = 0;
+    if (us) {
+        sum += us;
+        if (us > peak) peak = us;
+        if (++count == 60) {
+            BK_LOGI(TAG, "RAMWR to EOF (60): avg=%u max=%u us\r\n", sum / count, peak);
+            BK_LOGI(TAG, "GSCAN sync: misses=%u max_wait=%u us\r\n", misses, wait_peak);
+            count = sum = peak = misses = wait_peak = 0;
+        }
+    }
+    uint32_t start = bk_aon_rtc_get_us();
+    if (!wait_scan_window()) ++misses; /* Fail open, never stall the UI. */
+    ramwr_us = bk_aon_rtc_get_us();
+    uint32_t waited = ramwr_us - start;
+    if (waited > wait_peak) wait_peak = waited;
+    bus->write_cmd(CMD_RAMWR, NULL, 0);
 }
 
 static const lcd_mcu_t panel_mcu = {
-    /* ST7789P3 §7.4.1 requires a WR cycle of at least 66 ns. Use a
-     * conservative host clock; check the actual WR timing at the FPC. */
-    .clk = LCD_10M,
+    /* ST7789P3 §7.4.1: verify WR >= 66 ns at the FPC. */
+    .clk = LCD_CLOCK(ATOMCAM_LCD_MHZ),
     /* The SDK's continuation callback is really a new full frame here. */
     .start_transfer = panel_write_frame,
     .continue_transfer = panel_write_frame,
@@ -163,9 +299,9 @@ bk_err_t atomcam_lcd_open(bk_display_ctlr_handle_t *display,
         return BK_FAIL;
     }
 
-    *width = panel.width;
-    *height = panel.height;
-    BK_LOGI(TAG, "ZJY280KP-IF36 %ux%u landscape, I8080 LCD_10M, RGB565\r\n",
-            (unsigned)*width, (unsigned)*height);
+    *width = panel.height;
+    *height = panel.width;
+    BK_LOGI(TAG, "ZJY280KP-IF36 %ux%u landscape, I8080 LCD_%uM, RGB565 native-sync\r\n",
+            (unsigned)*width, (unsigned)*height, ATOMCAM_LCD_MHZ);
     return BK_OK;
 }
