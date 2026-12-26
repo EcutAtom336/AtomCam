@@ -4,7 +4,7 @@
 #include <string.h>
 #include "update.h"
 
-static uint8_t file[UPDATE_CAPACITY + sizeof(UPDATE_TAG)], nor[UPDATE_CAPACITY];
+static uint8_t file[UPDATE_CAPACITY + UPDATE_META_SIZE + 1], nor[UPDATE_CAPACITY];
 static unsigned size, erases, commits;
 static bool fail_erase, fail_write, bad_read, bad_header, change_source;
 
@@ -52,25 +52,35 @@ int main(int argc, char **argv)
     assert(feof(f) && size > 4096 && !ferror(f));
     fclose(f);
     const update_io_t io = {file, source, erase, program, readback};
-    const unsigned tag = sizeof(UPDATE_TAG) - 1;
-    assert(update_stage(&io, 0) && update_stage(&io, size - 1));
-    assert(update_stage(&io, UPDATE_CAPACITY + tag + 1));
-    unsigned faults[] = {0, tag, tag + 32, tag + 92, size - 1};
+    const unsigned tag = UPDATE_META_SIZE;
+    char target[UPDATE_ID_SIZE];
+    assert(!update_filename("UPDATE.ACM", target));
+    assert(!update_filename("UPDATE_1234567_20260101-000000.ACM.staged", target));
+    assert(!update_filename("UPDATE_abcdefg_20260101-000000.ACM", target));
+    assert(update_filename("UPDATE_1234567_20260101-000000.ACM", target));
+    assert(!strcmp(target, "1234567_20260101-000000"));
+    assert(update_filename("UPDATE_1234567-dirty_20260101-000000.ACM", target));
+    const char *name = strrchr(argv[1], '/');
+    assert(update_filename(name ? name + 1 : argv[1], target));
+    assert(update_stage(&io, size, "wrong"));
+    assert(update_stage(&io, 0, target) && update_stage(&io, size - 1, target));
+    assert(update_stage(&io, UPDATE_CAPACITY + tag + 1, target));
+    unsigned faults[] = {0, 21, 60, tag, tag + 32, tag + 92, size - 1};
     for (unsigned i = 0; i < sizeof(faults) / sizeof(*faults); ++i) {
         file[faults[i]] ^= 1;
-        assert(update_stage(&io, size));
+        assert(update_stage(&io, size, target));
         file[faults[i]] ^= 1;
     }
     assert(!erases && !commits);
     bool *failures[] = {&fail_erase, &fail_write, &bad_read, &change_source, &bad_header};
     for (unsigned i = 0; i < sizeof(failures) / sizeof(*failures); ++i) {
         *failures[i] = true;
-        assert(update_stage(&io, size));
+        assert(update_stage(&io, size, target));
         assert(nor[0] != 'R');
         *failures[i] = false;
     }
     assert(commits == 1); /* Only the failed header verification reached commit. */
-    assert(!update_stage(&io, size));
+    assert(!update_stage(&io, size, target));
     assert(commits == 2 && !memcmp(file + tag, nor, size - tag));
     puts("OTA staging tests passed");
 }

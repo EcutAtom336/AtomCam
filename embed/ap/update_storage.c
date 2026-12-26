@@ -4,19 +4,37 @@
 #include <os/os.h>
 #include "storage.h"
 #include "update.h"
+#include "atomcam_build_id.h"
+#include <stdio.h>
+#include <string.h>
 
 #define TAG "AtomCam OTA"
-#define UPDATE_FILE ATOMCAM_STORAGE_INTERNAL "/UPDATE.ACM"
+#define ROOT ATOMCAM_STORAGE_INTERNAL "/"
 #define OTA_BASE 0x495000u
 
-bool update_present(void)
+update_status_t update_find(char target[UPDATE_ID_SIZE])
 {
+    if (!atomcam_storage_acquire()) return UPDATE_ERROR;
+    DIR dir;
     FILINFO info;
-    if (!atomcam_storage_acquire()) return false;
-    FRESULT fr = f_stat(UPDATE_FILE, &info);
+    unsigned count = 0;
+    FRESULT fr = f_opendir(&dir, ROOT);
+    if (fr == FR_OK) {
+        while ((fr = f_readdir(&dir, &info)) == FR_OK && info.fname[0]) {
+            if (!(info.fattrib & (AM_DIR | AM_HID | AM_SYS)) && update_filename(info.fname, target)) {
+                if (++count > 1) break;
+            }
+        }
+        if (f_closedir(&dir) != FR_OK) fr = FR_DISK_ERR;
+    }
     atomcam_storage_release();
-    if (fr != FR_OK && fr != FR_NO_FILE) BK_LOGW(TAG, "stat FR=%d\r\n", fr);
-    return fr == FR_OK && !(info.fattrib & AM_DIR);
+    if (fr != FR_OK || count > 1) {
+        BK_LOGE(TAG, "scan FR=%d; expected at most one UPDATE_<build>.ACM, found %u\r\n", fr, count);
+        return UPDATE_ERROR;
+    }
+    if (!count) return UPDATE_NONE;
+    BK_LOGI(TAG, "current %s, candidate %s\r\n", ATOMCAM_BUILD_ID, target);
+    return strcmp(target, ATOMCAM_BUILD_ID) ? UPDATE_READY : UPDATE_SAME;
 }
 
 static bool source_read(void *ctx, uint32_t off, uint8_t *buf, unsigned len)
@@ -49,8 +67,10 @@ static bool read_flash(uint32_t off, uint8_t *buf, unsigned len)
            bk_flash_read_bytes(OTA_BASE + off, buf, len) == BK_OK;
 }
 
-bool update_install(void)
+bool update_install(const char *target)
 {
+    char path[sizeof(ROOT UPDATE_PREFIX UPDATE_SUFFIX) + UPDATE_ID_SIZE];
+    snprintf(path, sizeof(path), ROOT UPDATE_PREFIX "%s" UPDATE_SUFFIX, target);
     const bk_logic_partition_t *ota = bk_flash_partition_get_info(BK_PARTITION_OTA);
     if (!ota || ota->partition_start_addr != OTA_BASE || ota->partition_length != UPDATE_CAPACITY ||
         !atomcam_storage_acquire()) {
@@ -59,10 +79,16 @@ bool update_install(void)
     }
     FIL file;
     const char *error = "open";
-    if (f_open(&file, UPDATE_FILE, FA_READ) == FR_OK) {
+    if (f_open(&file, path, FA_READ) == FR_OK) {
         const update_io_t io = { &file, source_read, erase_sector, write_flash, read_flash };
-        error = f_size(&file) > UINT32_MAX ? "size" : update_stage(&io, (uint32_t)f_size(&file));
+        error = f_size(&file) > UINT32_MAX ? "size" : update_stage(&io, (uint32_t)f_size(&file), target);
         f_close(&file);
+        if (!error) {
+            /* Keep the source for recovery, but don't stage it on later USB exits. */
+            char staged[sizeof(path) + sizeof(".staged")];
+            snprintf(staged, sizeof(staged), "%s.staged", path);
+            if (f_rename(path, staged) != FR_OK) BK_LOGW(TAG, "remove %s manually\r\n", path);
+        }
     }
     atomcam_storage_release();
     if (error) BK_LOGE(TAG, "update failed: %s\r\n", error);

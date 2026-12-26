@@ -3,7 +3,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${PORT:-/dev/serial/by-id/usb-wch.cn_WCH-Link_67148F06EBF1-if02}"
-IMAGE="${IMAGE:-$SCRIPT_DIR/build/bk7258/embed/package/all-app.bin}"
+BUILD="$SCRIPT_DIR/build/bk7258/embed"
+if [[ -z ${IMAGE:-} ]]; then
+    IMAGE="$BUILD/package/all-app.bin"
+    # Use the named copy only if it belongs to this exact SDK build.
+    header="$BUILD/bk7258_ap/armino/ap/atomcam_build_id.h"
+    if [[ -r $header ]]; then
+        id=$(awk -F'"' '/^#define ATOMCAM_BUILD_ID / {print $2}' "$header")
+        named="$BUILD/package/all-app_${id}.bin"
+        if [[ -f $named ]] && cmp -s -- "$IMAGE" "$named"; then IMAGE=$named; fi
+    fi
+fi
 BK_LOADER="${BK_LOADER:-$SCRIPT_DIR/.venv/bin/bk_loader}"
 DRY_RUN=0
 
@@ -12,7 +22,7 @@ usage() {
 用法：flash_bk7258.sh [--port PATH] [--image PATH] [--loader PATH] [--dry-run]
 
 也可通过 PORT、IMAGE、BK_LOADER 环境变量指定参数。默认 loader 为 embed/.venv/bin/bk_loader。
-默认使用 WCH-Link by-id 串口，将完整 all-app.bin 写入 Flash 0x0。
+默认使用 WCH-Link by-id 串口，将当前构建的完整 all-app_<版本>.bin 写入 Flash 0x0。
 EOF
 }
 

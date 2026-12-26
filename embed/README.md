@@ -176,17 +176,19 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
 
 ## USB 拖拽升级（开发版）
 
-首次必须用 UART 写入包含本功能和 8 MiB 新布局 Bootloader 的完整 `all-app.bin`。之后在下文的编译环境中将 `make -C embed bk7258` 的目标改为 `update`，生成 `embed/build/bk7258/embed/package/UPDATE.ACM`。普通 `bk7258` 目标不会刷新此文件。仅使用自己编译或来源可信的包，布局标签和 CRC32 **不是签名**，不防伪造或降级。
+在下文的编译环境中，`make -C embed bk7258` 和 `make -C embed update` 均在 `embed/build/bk7258/embed/package/` 生成 `all-app_<版本>.bin`（UART）和 `UPDATE_<版本>.ACM`（拖拽升级），版本与检测页底部一致，例如 `dea2afb-dirty_20261226-195703`。SDK 的 `all-app.bin` 仍保留。以本次构建末尾打印的两个路径为准，历史文件可能仍在目录中。
 
-1. 保证电池或独立供电充足。在 `Hardware check` 按 F5，复制 `UPDATE.ACM` 到**板载 SD NAND 根目录**，不是 TF 卡。不要把 `.bin` 或 `.rbl` 改名冒充升级包。
-2. 在电脑安全弹出全部卷，再断开数据线、按 F2 退出共享。重新挂载成功后若检测到该文件，按 **F2 取消**，或按**快门确认升级**。普通开机不会扫描或自动安装。文件会保留，完成后请自行删除，避免下次退出 USB 时再次提示。
-3. 确认后等待校验和写入，期间不响应按键，串口 `AtomCam OTA` 报告进度。失败不主动重启；成功后自动重启，由 Bootloader 安装 CP 和 AP。**直到新固件启动前都不要断电。** 非 A/B 升级，无自动回滚保证；无法启动时用 UART 恢复完整镜像。
+旧布局首次必须 UART 刷写包含新分区的完整镜像。若已是 8 MiB 新布局且运行旧版手动确认固件，可用 UART，或在 `package/` 下执行 `{ printf 'AtomCam-BK7258-8M-v1\n'; cat app_pack.rbl; } > UPDATE.ACM`，用旧流程确认一次升级。不要把新版包改名为旧版。**新版退出共享即自动安装，只连接可信电脑；布局标识和 CRC32 不是签名，不防伪造或降级。**
 
-`UPDATE.ACM` 是布局标识 `AtomCam-BK7258-8M-v1`（含末尾 LF）加原始 `app_pack.rbl`。先检查 RBL 头、大小及包体 CRC，再分扇区擦写 OTA 区并逐块回读，最后提交 RBL 头。不会更新 Bootloader 或迁移分区。主机模拟测试（先生成升级包）：
+1. 保证电池或独立供电充足。在 `Hardware check` 按 F5，只复制一个 `UPDATE_<版本>.ACM` 到**板载 SD NAND 根目录**，不是 TF 卡。保留原名和大小写。
+2. 在电脑安全弹出全部卷，再断开数据线、按 F2 退出共享。板载卷重挂后自动检查并写入，无快门确认。多个匹配文件、当前版本、文件名与包头不一致或校验失败都不写入。普通开机不扫描。旧版 `UPDATE.ACM` 和 `.staged` 文件会被忽略。
+3. 屏幕显示目标版本，串口 `AtomCam OTA` 报告进度。失败不主动重启；写入并回读通过后尝试将源文件追加 `.staged` 后缀（仅表示已暂存），再自动重启由 Bootloader 安装 CP 和 AP。**直到新固件启动前都不要断电。** 核对版本后可删除暂存文件。非 A/B 升级，无自动回滚保证；无法启动时用 UART 恢复完整镜像。
+
+新版 ACM 的 64 字节头包含 21 字节 `AtomCam-BK7258-8M-v2`（含末尾 LF）、39 字节版本字符串（补零）、4 字节小端 CRC32（覆盖前 60 字节和 RBL 头 96 字节），其后为原始 `app_pack.rbl`。先检查 RBL 头、大小及包体 CRC，再分扇区擦写 OTA 区并逐块回读，最后提交 RBL 头。不会更新 Bootloader 或迁移分区。主机模拟测试（先生成升级包）：
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O2 -Iembed/ap embed/ap/update.c embed/tests/update_test.c -o /tmp/atomcam-update-test
-/tmp/atomcam-update-test embed/build/bk7258/embed/package/UPDATE.ACM
+/tmp/atomcam-update-test "$(ls -t embed/build/bk7258/embed/package/UPDATE_*.ACM | head -1)"
 ```
 
 ## 本机编译
@@ -194,14 +196,11 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iembed/ap embed/ap/update.c embed/tests/u
 本次使用 `/home/zhujiatao/my_proj/armino/bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=...` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：
 
 ```sh
-git submodule update --init --recursive
-ROOT="$PWD"
-export PATH="$ROOT/embed/.venv/bin:$ROOT/embed/.tools/gcc-arm-none-eabi-10.3-2021.10/bin:$PATH"
-make -C embed bk7258 \
-  COMPILER_TOOLCHAIN_PATH="$ROOT/embed/.tools/gcc-arm-none-eabi-10.3-2021.10/bin"
+git submodule update --init --recursive  # 首次检出或更新子模块时
+./embed/build_bk7258.sh
 ```
 
-本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。首次全量链接后需从构建日志中分别恢复 AP/CP 的 `Memory region` 输出到对应构建目录的 `app_memory.txt`，再执行上述命令完成构建摘要及打包；切勿把旧镜像的内存用量当成新构建结果。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
+本机 CMake 4 与该 SDK 的旧链接命令不兼容；当前 SDK 副本中 `tools/build_tools/cmake/project.cmake` 已移除错误的 `>app_memory.txt` 参数。脚本自动设置工具链、调用 `make bk7258`，从链接器的 `Memory region` 输出恢复 AP/CP 的 `app_memory.txt`，日志保存为 `embed/build/bk7258.log`。每次构建（包括增量编译）由 `ap/build_id.cmake` 自动注入 Git 短哈希、可选 `-dirty` 和本地构建时间，打包脚本复用同一标识；不执行烧录。`all-app.bin` 在 `embed/build/bk7258/embed/package/`。搬迁前的构建目录 `embed/atomcam_smp/build/` 保留在本机，但其缓存路径已过期，不能用于新构建。
 
 应用版固件已交叉编译并打包，产物为 `embed/build/bk7258/embed/package/all-app.bin`。此前版本的横屏显示已在实板确认，本版 DVP、实体按键和读写流程仍需上板验证。
 
