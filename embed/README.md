@@ -6,7 +6,7 @@
 
 - 用户确认芯片 QFN88 物理 32 脚是 P6/GPIO6，连接背光。现在由 AP LCD 驱动接管 GPIO6，设置为高电平常亮；CP 不再驱动该脚。背光 MOS 管有外部下拉，实际极性和启动瞬态仍须实测。
 - AP GPIO 表启用 LCD I8080 引脚 GPIO22–26、GPIO40–47 的 LCD 复用，以及 TF 卡 GPIO14–19 的 SDIO 复用，未使用条目仍禁用。ZJY280KP-IF36（ST7789P3）使用 BK SDK 的 I8080 显示控制器，AP 启动后先显示 320×240 RGB565 横屏硬件检测页。
-- CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；启动 AP 前关闭 UART0 RX，保留 TX 日志，避免串口噪声触发 Shell 回显。运行时不能从 H1 输入命令，不影响复位后的 ROM 下载，AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
+- CP 用户线程在 CP 初始化后投票启动 AP，但不再配置 GPIO6；启动 AP 前仅关闭 CP Shell 回显，保留 UART0 RX，以便 `bk_loader` 通过 H1 发送 `reboot`。H1 仍可输入 CLI 命令，关闭回显不会过滤串口噪声。AP 日志经 mailbox 转发至该 UART。后续若恢复 CP 的 GPIO6 使用，须先重新设计跨核所有权，不能与 AP LCD 驱动并用。
 - **LCD 引脚按用户确认采用同号配置**：U1 P22–P26 和 P40–P47 对应 SDK 的 GPIO22–26、GPIO40–47；具体 I8080 信号复用和顺序参照 BK7258 SDK 的 `gpio_map.h`。实板已确认 320×240 横屏朝向正确，细字像素错位已消除。
 
 | 主板 U1 符号脚 | 网表连接用途（待验证） |
@@ -209,7 +209,9 @@ embed/flash_bk7258.sh \
 
 参数含义：UART 下载速率 500000、BootROM 握手、DTR/RTS 复位、下载后重启、Flash 起始地址 `0x0`。历史操作中工具报告 `Write flash done` / `Download complete, all pass`，但没有独立读回校验；工具报告成功不等于固件已正常启动。
 
-烧录后监听启动串口（按实际端口替换），然后短按板上复位键：
+本机 `bk_loader` 4.1.7 默认使用 v2 握手流程：先尝试 DTR/RTS，握手失败后还会尝试串口软件复位。旧固件若已关闭 UART0 RX，首次更新可能需要在 `Please reset the chip` 提示时短按复位键。待新固件启动、存储空闲且串口监听程序退出后，再次烧录，不按复位键，观察能否自动进入 `Get bus success`。`-r` 仅控制下载完成后的重启。
+
+若要单独检查启动日志，烧录后监听启动串口（按实际端口替换），然后短按板上复位键：
 
 ```sh
 PORT=/dev/serial/by-id/usb-wch.cn_WCH-Link_67148F06EBF1-if02

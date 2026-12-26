@@ -1,7 +1,7 @@
 #include "bk_private/bk_init.h"
 #include <components/system.h>
 #include <driver/pwr_clk.h>
-#include <driver/uart.h>
+#include <components/shell_task.h>
 #include <os/os.h>
 
 #define TAG "AtomCam CP"
@@ -12,15 +12,8 @@ static void start_ap(void *arg)
 {
     (void)arg;
 
-    /* H1 P10/P11 belongs to the CP console, not the AP shell. Keep TX
-     * for logs, but do not let RX noise feed the command parser. This runs
-     * after ROM download and CP initialization, without remapping P10. */
-    bk_err_t rx = bk_uart_set_enable_rx(CONFIG_UART_PRINT_PORT, false);
-    if (rx == BK_OK) {
-        BK_LOGI(TAG, "CP UART%d RX disabled; TX logs only\r\n", CONFIG_UART_PRINT_PORT);
-    } else {
-        BK_LOGW(TAG, "CP UART%d RX disable failed: %d\r\n", CONFIG_UART_PRINT_PORT, (int)rx);
-    }
+    /* Keep H1 UART0 RX available for bk_loader's reboot command. */
+    shell_echo_set(0);
 
     BK_LOGI(TAG, "Requesting AP boot\r\n");
     bk_err_t ret = bk_pm_module_vote_boot_cp1_ctrl(PM_BOOT_CP1_MODULE_NAME_APP,
