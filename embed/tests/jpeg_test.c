@@ -27,6 +27,16 @@ int main(void)
         copy[invalid[i][0]] = invalid[i][1];
         assert(!jpeg_dimensions(copy, size, &w, &h));
     }
+    jpeg[13] = 4; jpeg[14] = 0xb0;
+    jpeg[15] = 6; jpeg[16] = 0x40;
+    assert(jpeg_dimensions(jpeg, size, &w, &h) && w == 1600 && h == 1200);
+    jpeg[14] += 8;
+    assert(!jpeg_dimensions(jpeg, size, &w, &h));
+    uint8_t row[40], view[8];
+    for (unsigned i = 0; i < sizeof(row); ++i) row[i] = i;
+    camera_sample_row_5x(view, row, 4);
+    const uint8_t expected[] = {8, 5, 10, 15, 28, 25, 30, 35};
+    assert(memcmp(view, expected, sizeof(view)) == 0);
     const uint8_t raw[] = {128, 16, 128, 235, 90, 81, 240, 81};
     const uint8_t decoded[] = {128, 235, 128, 16, 240, 81, 90, 81};
     assert(camera_pixel(raw, 0) == 0 && camera_pixel(raw, 1) == 0xffff);

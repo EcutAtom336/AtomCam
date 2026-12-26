@@ -39,7 +39,8 @@ void bsp_camera_free(bsp_camera_frame_t * frame);
 void bsp_camera_stop(void);
 
 #ifdef ATOMCAM_EMBEDDED
-/* Discard preview data queued before the shutter press. */
+/* Normal frames are LCD-sized. Discard queued previews and request one
+ * full-resolution frame; release it promptly to resume acquisition. */
 void atomcam_camera_request_fresh_frame(void);
 #endif
 

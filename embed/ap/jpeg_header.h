@@ -36,7 +36,7 @@ static inline bool jpeg_dimensions(const uint8_t *data, uint32_t size, uint32_t 
             height = jpeg_be16(p + 3);
             width = jpeg_be16(p + 5);
             if (!width || !height || width % 16 || height % 8 ||
-                width > 2048 || height > 2048 || width * height > 1024u * 768u) return false;
+                width > 2048 || height > 2048 || width * height > 1600u * 1200u) return false;
         } else if (marker == 0xda) {
             if (!width || n != 12 || p[2] != 3 || i + n >= size - 2) return false;
             *w = width;

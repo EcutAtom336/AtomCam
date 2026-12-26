@@ -1,6 +1,7 @@
 #include "bsp_camera.h"
 #include "atomcam_gc2145.h"
 #include "photo_jpeg.h"
+#include "photo_pixels.h"
 #include "yuv_buf_hal.h"
 
 #include <components/system.h>
@@ -26,7 +27,10 @@
 #define PIXELS (WIDTH * HEIGHT)
 #define RAW_BYTES (PIXELS * 2u)
 #define CACHE_LINE_BYTES 32u /* frame_buffer_display_malloc uses 32-byte alignment. */
-#define RAW_COUNT 3
+#define VIEW_W 320u
+#define VIEW_H 240u
+#define VIEW_BYTES (VIEW_W * VIEW_H * 2u)
+_Static_assert(WIDTH == VIEW_W * 5 && HEIGHT == VIEW_H * 5, "5:1 LCD preview");
 #define WAIT_MS 1500u
 #define RAW_CANARY UINT32_C(0xf1ad02f7)
 
@@ -48,7 +52,7 @@ static const struct {
 /* Control and buffer handoffs use short SDK SMP critical sections. No heap,
  * conversion or blocking waits inside these sections or the hardware ISR. */
 static struct {
-    frame_buffer_t *raw[RAW_COUNT];
+    frame_buffer_t *raw; /* Only one UXGA slot fits in the display slab. */
     beken_semaphore_t encoded;
     const uint8_t *encode_src;
     frame_buffer_t *encode_result;
@@ -61,12 +65,13 @@ static struct {
     bool fault;
     bool initialized;
     bool fresh_requested;
-    int dma;
-    int pending;
-    int reading;
+    bool pending;
+    bool frozen;       /* EOF stopped DMA for the shutter. */
+    bool shutter_ready;
+    bool borrowed;     /* UI or save worker owns the frozen slot. */
     unsigned discard;
     unsigned mapped;
-    unsigned eof_count, error_count;
+    unsigned eof_count, error_count, view_count;
 } cam;
 
 static void dvp_done(yuv_buf_unit_t unit, void *arg)
@@ -80,14 +85,18 @@ static void dvp_done(yuv_buf_unit_t unit, void *arg)
         rtos_exit_critical(irq);
         return;
     }
-    /* Only the worker's reading slot must be preserved besides the just
-     * completed slot. An older pending (unclaimed) frame can be dropped. */
-    int done = cam.dma;
-    int next = 0;
-    while (next == done || next == cam.reading) ++next;
-    cam.dma = next;
-    (void)bk_yuv_buf_set_em_base_addr((uint32_t)(uintptr_t)cam.raw[next]->frame);
-    cam.pending = done;
+    if (cam.frozen) {
+        rtos_exit_critical(irq);
+        return;
+    }
+    if (cam.fresh_requested && cam.requested) {
+        /* Clear the SDK VSYNC restart latch before the next active line. */
+        (void)bk_yuv_buf_start(UNKNOW_MODE);
+        (void)bk_yuv_buf_stop(YUV_MODE);
+        cam.frozen = true;
+        cam.fresh_requested = false;
+    }
+    cam.pending = true;
     rtos_exit_critical(irq);
     (void)rtos_set_semaphore(&cam.wake);
 }
@@ -97,8 +106,13 @@ static void dvp_error(yuv_buf_unit_t unit, void *arg)
     (void)unit;
     (void)arg;
     uint32_t irq = rtos_enter_critical();
+    if (cam.frozen && !cam.pending) {
+        rtos_exit_critical(irq);
+        return;
+    }
+    if (cam.frozen) cam.fresh_requested = true; /* Retry a faulty shutter EOF. */
     ++cam.error_count;
-    cam.pending = -1;
+    cam.pending = false;
     cam.discard = 1;
     rtos_exit_critical(irq);
 }
@@ -128,33 +142,35 @@ static void dvp_stop(void)
     dvp_pause();
     photo_encoder_close();
     (void)bk_yuv_buf_deinit();
+    frame_buffer_display_free(cam.raw);
+    cam.raw = NULL;
 }
 
 static bk_err_t dvp_start(void)
 {
-    /* EOF is not proof of a DMA write. Mark the raw buffers before enabling
+    /* EOF is not proof of a DMA write. Mark the raw buffer before enabling
      * the receiver so a short/empty frame is not mistaken for green pixels. */
-    for (unsigned i = 0; i < RAW_COUNT; ++i) {
-        uint32_t *words = (uint32_t *)cam.raw[i]->frame;
-        for (size_t j = 0; j < RAW_BYTES / sizeof(*words); ++j) words[j] = RAW_CANARY;
+    cam.raw = frame_buffer_display_malloc(RAW_BYTES);
+    if (!cam.raw) return BK_ERR_NO_MEM;
+    uint32_t *words = (uint32_t *)cam.raw->frame;
+    for (size_t j = 0; j < RAW_BYTES / sizeof(*words); ++j) words[j] = RAW_CANARY;
 #if CONFIG_CACHE_ENABLE
-        flush_dcache(words, RAW_BYTES);
+    flush_dcache(words, RAW_BYTES);
 #endif
-    }
     if (!photo_encoder_open()) BK_LOGW(TAG, "JPEG unavailable, will retry on shutter\r\n");
     bk_err_t ret = bk_yuv_buf_init(&preview_config);
     if (ret != BK_OK) {
         photo_encoder_close();
+        frame_buffer_display_free(cam.raw);
+        cam.raw = NULL;
         return ret;
     }
 
-    cam.pending = -1;
-    cam.reading = -1;
-    cam.dma = 0;
+    cam.pending = cam.frozen = false;
     cam.discard = 2; /* Enabling the receiver may catch the sensor mid-frame. */
     cam.eof_count = cam.error_count = 0;
 
-    ret = bk_yuv_buf_set_em_base_addr((uint32_t)(uintptr_t)cam.raw[0]->frame);
+    ret = bk_yuv_buf_set_em_base_addr((uint32_t)(uintptr_t)cam.raw->frame);
     if (ret == BK_OK) ret = bk_yuv_buf_register_isr(YUV_BUF_SEN_RESL, dvp_error, NULL);
     if (ret == BK_OK) ret = bk_yuv_buf_register_isr(YUV_BUF_FULL, dvp_error, NULL);
     if (ret == BK_OK) ret = bk_yuv_buf_register_isr(YUV_BUF_YUV_ARV, dvp_done, NULL);
@@ -209,20 +225,14 @@ frame_buffer_t *photo_jpeg_encode(const bsp_camera_frame_t *frame)
     return cam.encode_result;
 }
 
-static void pause_at_frame_boundary(void)
+/* Keep only an LCD-sized preview, never a second full-resolution copy.
+ * Select the centre of each 5x5 cell; share chroma within each output pair. */
+static void sample_view(uint8_t *dst, const uint8_t *src)
 {
-    /* A missing sensor must not strand an already captured photo. */
-    uint32_t start = rtos_get_time();
-    uint32_t irq = rtos_enter_critical();
-    unsigned eof = cam.eof_count;
-    for (;;) {
-        bool ready = cam.eof_count != eof || !cam.requested || cam.quit;
-        rtos_exit_critical(irq);
-        uint32_t elapsed = rtos_get_time() - start;
-        if (ready || elapsed >= 100 || rtos_get_semaphore(&cam.wake, 100 - elapsed) != BK_OK) break;
-        irq = rtos_enter_critical();
+    for (unsigned y = 0; y < VIEW_H; ++y) {
+        const uint8_t *row = src + (5 * y + 2) * WIDTH * 2;
+        camera_sample_row_5x(dst + y * VIEW_W * 2, row, VIEW_W);
     }
-    dvp_pause();
 }
 
 static bk_err_t dvp_resume(void)
@@ -233,11 +243,10 @@ static bk_err_t dvp_resume(void)
     if (yuv_buf_hal_init(&hal) != BK_OK) return BK_FAIL;
     yuv_buf_hal_set_global_ctrl(&hal);
     if (yuv_buf_hal_set_yuv_mode_config(&hal, &preview_config) != BK_OK) return BK_FAIL;
-    cam.pending = cam.reading = -1;
-    cam.dma = 0;
+    cam.pending = cam.frozen = false;
     cam.discard = 1; /* Only the partial frame overlapping the switch. */
     cam.eof_count = cam.error_count = 0;
-    if (bk_yuv_buf_set_em_base_addr((uintptr_t)cam.raw[0]->frame) != BK_OK) return BK_FAIL;
+    if (bk_yuv_buf_set_em_base_addr((uintptr_t)cam.raw->frame) != BK_OK) return BK_FAIL;
     yuv_buf_hal_clear_interrupt_status(&hal, yuv_buf_hal_get_interrupt_status(&hal));
     if (bk_yuv_buf_start(YUV_MODE) != BK_OK) return BK_FAIL;
     sys_drv_int_group2_enable(YUV_BUF_INTERRUPT_CTRL_BIT);
@@ -251,6 +260,8 @@ static void camera_worker(beken_thread_arg_t arg)
     bool restarted = false, logged_bad_frame = false;
     uint32_t stream_generation = 0, started_at = 0;
     uint8_t *spare = NULL;
+    uint32_t stats_at = 0;
+    unsigned last_eof = 0, last_views = 0;
 
     for (;;) {
         uint32_t irq = rtos_enter_critical();
@@ -262,35 +273,36 @@ static void camera_worker(beken_thread_arg_t arg)
         rtos_exit_critical(irq);
 
         if (src) {
-            /* The UI may have exited while the writer waited for photo IDs.
-             * In that case encode the owned frame without starting preview. */
-            bool available = running || bk_yuv_buf_init(&preview_config) == BK_OK;
-            cam.encode_result = available ? photo_encoder_prepare(src) : NULL;
-            if (cam.encode_result) {
-                if (running) pause_at_frame_boundary();
-                else dvp_pause();
-                uint32_t paused = rtos_get_time();
-                if (!photo_encoder_run(src, cam.encode_result)) {
-                    frame_buffer_encode_free(cam.encode_result);
-                    cam.encode_result = NULL;
-                }
-                irq = rtos_enter_critical();
-                bool resume = running && cam.requested && !cam.quit && cam.generation == stream_generation;
-                rtos_exit_critical(irq);
-                if (resume && dvp_resume() == BK_OK) {
-                    waiting_for_frame = true;
-                    restarted = logged_bad_frame = false;
-                    started_at = rtos_get_time();
-                    BK_LOGI(TAG, "DVP switched back after %u ms\r\n", (unsigned)(started_at - paused));
-                } else {
-                    dvp_stop();
-                    running = false; /* Retry cold start only if still requested. */
-                }
-            } else if (available && !running) {
-                dvp_stop();
+            dvp_pause();
+            cam.encode_result = photo_encoder_prepare(src);
+            if (cam.encode_result && !photo_encoder_run(src, cam.encode_result)) {
+                frame_buffer_encode_free(cam.encode_result);
+                cam.encode_result = NULL;
             }
             (void)rtos_set_semaphore(&cam.encoded);
             continue;
+        }
+
+        /* A stopped viewfinder must not free a shutter frame still waiting
+         * for storage preparation or being handed to the JPEG worker. */
+        irq = rtos_enter_critical();
+        bool held = cam.borrowed || cam.shutter_ready;
+        bool resume = cam.frozen && !cam.pending && !held;
+        rtos_exit_critical(irq);
+        if (held) {
+            (void)rtos_get_semaphore(&cam.wake, BEKEN_WAIT_FOREVER);
+            continue;
+        }
+        if (running && requested && stream_generation == generation && resume) {
+            dvp_pause();
+            if (dvp_resume() == BK_OK) {
+                started_at = rtos_get_time();
+                waiting_for_frame = true;
+                restarted = logged_bad_frame = false;
+            } else {
+                dvp_stop();
+                running = false;
+            }
         }
 
         if (running && (!requested || stream_generation != generation)) {
@@ -329,45 +341,63 @@ static void camera_worker(beken_thread_arg_t arg)
             waiting_for_frame = false;
         }
 
-        int slot = -1;
-        if (running) {
-            irq = rtos_enter_critical();
-            cam.reading = slot = cam.pending;
-            if (slot >= 0) cam.fresh_requested = false;
-            cam.pending = -1;
-            rtos_exit_critical(irq);
-        }
-        if (slot < 0) {
+        irq = rtos_enter_critical();
+        bool pending = running && cam.pending;
+        bool frozen = cam.frozen;
+        cam.pending = false;
+        rtos_exit_critical(irq);
+        if (!pending) {
             (void)rtos_get_semaphore(&cam.wake, running ? WAIT_MS : BEKEN_WAIT_FOREVER);
             continue;
         }
 
-        const frame_buffer_t *frame = cam.raw[slot];
+        const uint8_t *data = cam.raw->frame;
 #if CONFIG_CACHE_ENABLE
-        /* This slot remains reserved for the CPU until conversion ends. */
-        flush_dcache(frame->frame, RAW_BYTES);
+        flush_dcache(cam.raw->frame, RAW_BYTES);
 #endif
-        bool valid = raw_frame_valid(frame->frame);
+        bool valid = raw_frame_valid(data);
         if (valid) {
-            if (waiting_for_frame)
+            if (waiting_for_frame) {
+                stats_at = rtos_get_time();
+                irq = rtos_enter_critical();
+                last_eof = cam.eof_count;
+                last_views = cam.view_count;
+                rtos_exit_critical(irq);
                 BK_LOGI(TAG, "DVP first valid frame in %u ms\r\n", (unsigned)(rtos_get_time() - started_at));
+            }
             waiting_for_frame = logged_bad_frame = false;
-            if (!spare) spare = bk_psram_frame_buffer_malloc(PSRAM_HEAP_YUV, RAW_BYTES);
-            if (spare) os_memcpy(spare, frame->frame, RAW_BYTES);
+            if (!frozen) {
+                if (!spare) spare = bk_psram_frame_buffer_malloc(PSRAM_HEAP_YUV, VIEW_BYTES);
+                if (spare) sample_view(spare, data);
+            }
         } else if (!logged_bad_frame) {
             logged_bad_frame = true;
             log_frame_error("Rejected DVP frame");
         }
 
         irq = rtos_enter_critical();
-        cam.reading = -1;
-        if (valid && spare && cam.requested && !cam.quit && !cam.fresh_requested &&
-            cam.generation == stream_generation) {
-            uint8_t *previous = cam.latest;
-            cam.latest = spare;
-            spare = previous;
+        if (cam.requested && !cam.quit && cam.generation == stream_generation) {
+            if (frozen) {
+                if (valid && !cam.fresh_requested) cam.shutter_ready = true;
+                else cam.fresh_requested = true;
+            } else if (valid && spare && !cam.fresh_requested && !cam.frozen && !cam.pending) {
+                uint8_t *previous = cam.latest;
+                cam.latest = spare;
+                spare = previous;
+            }
         }
+        unsigned eof = cam.eof_count, views = cam.view_count, errors = cam.error_count;
         rtos_exit_critical(irq);
+        uint32_t now = rtos_get_time(), ms = now - stats_at;
+        if (valid && ms >= 5000) {
+            unsigned sensor = (eof - last_eof) * 10000u / ms;
+            unsigned view = (views - last_views) * 10000u / ms;
+            BK_LOGI(TAG, "UXGA DVP %u.%u fps, preview %u.%u fps, errors=%u\r\n",
+                    sensor / 10, sensor % 10, view / 10, view % 10, errors);
+            stats_at = now;
+            last_eof = eof;
+            last_views = views;
+        }
     }
 
     if (spare) bk_psram_frame_buffer_free(spare);
@@ -380,10 +410,6 @@ static void release_camera_resources(void)
     if (cam.encoded) (void)rtos_deinit_semaphore(&cam.encoded);
     if (cam.wake) (void)rtos_deinit_semaphore(&cam.wake);
     if (cam.joined) (void)rtos_deinit_semaphore(&cam.joined);
-    for (unsigned i = 0; i < RAW_COUNT; ++i) {
-        if (cam.raw[i]) frame_buffer_display_free(cam.raw[i]);
-        cam.raw[i] = NULL;
-    }
     while (cam.mapped) (void)gpio_dev_unmap(dvp_inputs[--cam.mapped].gpio);
     atomcam_gc2145_shutdown();
     (void)bk_pm_module_vote_psram_ctrl(PM_POWER_PSRAM_MODULE_NAME_VIDP_JPEG_EN,
@@ -405,14 +431,6 @@ int bsp_camera_init(void)
         ret = gpio_dev_map(dvp_inputs[i].gpio, dvp_inputs[i].function);
         if (ret != BK_OK) goto fail;
         ++cam.mapped;
-    }
-    for (unsigned i = 0; i < RAW_COUNT; ++i) {
-        /* Match the SDK's unencoded IMAGE_YUV path, including the DMA pool. */
-        cam.raw[i] = frame_buffer_display_malloc(RAW_BYTES);
-        if (!cam.raw[i]) {
-            ret = BK_ERR_NO_MEM;
-            goto fail;
-        }
     }
     ret = rtos_init_semaphore_ex(&cam.encoded, 1, 0);
     if (ret != BK_OK) goto fail;
@@ -466,20 +484,33 @@ int bsp_camera_capture(bsp_camera_frame_t *frame)
     uint32_t irq = rtos_enter_critical();
     bool start = !cam.requested && !cam.fault;
     if (start) cam.requested = true;
-    uint8_t *data = cam.latest;
-    cam.latest = NULL;
+    bool full = cam.shutter_ready;
+    uint8_t *data = full ? cam.raw->frame : cam.latest;
+    if (full) {
+        cam.shutter_ready = false;
+        cam.borrowed = true;
+    } else {
+        if (data) ++cam.view_count;
+        cam.latest = NULL;
+    }
     rtos_exit_critical(irq);
     if (start) (void)rtos_set_semaphore(&cam.wake);
     if (!data) return -1; /* No fresh frame: never wait in the LVGL task. */
 
-    *frame = (bsp_camera_frame_t){(int)WIDTH, (int)HEIGHT, data, RAW_BYTES};
+    *frame = full ? (bsp_camera_frame_t){WIDTH, HEIGHT, data, RAW_BYTES}
+                  : (bsp_camera_frame_t){VIEW_W, VIEW_H, data, VIEW_BYTES};
     return 0;
 }
 
 void bsp_camera_free(bsp_camera_frame_t *frame)
 {
     if (!frame) return;
-    if (frame->data) bk_psram_frame_buffer_free(frame->data);
+    if (frame->data && frame->width == WIDTH) {
+        uint32_t irq = rtos_enter_critical();
+        cam.borrowed = false;
+        rtos_exit_critical(irq);
+        (void)rtos_set_semaphore(&cam.wake);
+    } else if (frame->data) bk_psram_frame_buffer_free(frame->data);
     *frame = (bsp_camera_frame_t){0};
 }
 
@@ -488,11 +519,12 @@ void atomcam_camera_request_fresh_frame(void)
     if (!cam.initialized) return;
     uint32_t irq = rtos_enter_critical();
     /* Do not publish a frame currently being converted or queued before the shutter. */
-    cam.pending = -1;
+    cam.pending = cam.shutter_ready = false;
     cam.fresh_requested = true;
     uint8_t *data = cam.latest;
     cam.latest = NULL;
     rtos_exit_critical(irq);
+    (void)rtos_set_semaphore(&cam.wake);
     if (data) bk_psram_frame_buffer_free(data);
 }
 
@@ -501,6 +533,7 @@ void bsp_camera_stop(void)
     if (!cam.initialized) return;
     uint32_t irq = rtos_enter_critical();
     cam.requested = false;
+    cam.shutter_ready = false;
     cam.fresh_requested = false;
     cam.fault = false; /* A future session may retry a failed receiver start. */
     ++cam.generation;

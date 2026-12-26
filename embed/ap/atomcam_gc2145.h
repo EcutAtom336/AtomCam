@@ -3,10 +3,10 @@
 #include <common/bk_err.h>
 #include <stdbool.h>
 
-#define ATOMCAM_GC2145_WIDTH  480u
-#define ATOMCAM_GC2145_HEIGHT 320u
+#define ATOMCAM_GC2145_WIDTH  1600u
+#define ATOMCAM_GC2145_HEIGHT 1200u
 
-/* Probe and configure the GC2145 for 480x320 YUYV, with active-high syncs.
+/* Probe and configure the GC2145 for 1600x1200 YUYV, with active-high syncs.
  * Leaves the sensor clocked and keeps exclusive ownership of I2C1 until
  * shutdown. Repeated calls are harmless.
  * Only the AP camera owner (or the earlier boot probe) may call these APIs. */

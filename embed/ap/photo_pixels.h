@@ -18,6 +18,18 @@ static inline uint16_t photo_rgb565(int y, int u, int v)
                       (photo_clip(y + 516 * u) >> 3));
 }
 
+/* 5:1 horizontal reduction of Cb,Y0,Cr,Y1; width is even, in output pixels.
+ * Take luma from pixels 2 and 7, chroma from the centre pair of each ten. */
+static inline void camera_sample_row_5x(uint8_t *dst, const uint8_t *src, unsigned width)
+{
+    for (unsigned x = 0; x < width; x += 2, src += 20, dst += 4) {
+        dst[0] = src[8];
+        dst[1] = src[5];
+        dst[2] = src[10];
+        dst[3] = src[15];
+    }
+}
+
 static inline uint16_t camera_pixel(const uint8_t *row, unsigned x)
 {
     const uint8_t *p = row + (x / 2) * 4;

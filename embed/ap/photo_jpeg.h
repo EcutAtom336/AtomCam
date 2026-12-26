@@ -3,7 +3,7 @@
 #include "bsp_camera.h"
 #include "frame_buffer.h"
 
-#define PHOTO_JPEG_MAX_BYTES (512u * 1024u)
+#define PHOTO_JPEG_MAX_BYTES (1280u * 1024u)
 #define PHOTO_JPEG_PADDING 32u
 
 /* Called under the storage lock. Release encoded and decoded frames with

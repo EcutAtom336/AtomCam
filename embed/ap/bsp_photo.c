@@ -146,7 +146,7 @@ void atomcam_photo_prepare_on(int preference)
             (unsigned)(rtos_get_time() - started));
 }
 
-int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
+static int save_photo(const bsp_camera_frame_t *frame, int preference, bsp_camera_frame_t *owned)
 {
     if (!initialized || !frame || !frame->data || frame->width <= 0 || frame->height <= 0) return -1;
 
@@ -156,6 +156,8 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
         return -1;
     }
     frame_buffer_t *jpeg = photo_jpeg_encode(frame);
+    /* The encoder no longer reads the single UXGA DMA slot. */
+    if (owned) bsp_camera_free(owned);
     if (!jpeg) {
         atomcam_storage_release();
         BK_LOGW(TAG, "Hardware JPEG encoding failed\r\n");
@@ -259,7 +261,12 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
     return 0;
 }
 
+int atomcam_photo_save_on(bsp_camera_frame_t *frame, int preference)
+{
+    return save_photo(frame, preference, frame);
+}
+
 int bsp_photo_save(const bsp_camera_frame_t *frame)
 {
-    return atomcam_photo_save_on(frame, app_config.media_storage);
+    return save_photo(frame, app_config.media_storage, NULL);
 }
