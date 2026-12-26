@@ -9,9 +9,10 @@ void bsp_font_unlock(void) { pthread_mutex_unlock(&mutex); }
 
 static FILE *pack;
 
-uint32_t bsp_font_open(void)
+uint32_t bsp_font_open(bool ttf, bool fast_seek)
 {
-    pack = fopen(SIM_INTERNAL_DISK BSP_FONT_PATH, "rb");
+    (void)fast_seek; /* FatFs CLMT is device-only. */
+    pack = fopen(ttf ? SIM_INTERNAL_DISK BSP_TTF_PATH : SIM_INTERNAL_DISK BSP_FONT_PATH, "rb");
     if(!pack) return 0;
     if(fseek(pack, 0, SEEK_END) == 0) {
         long size = ftell(pack);

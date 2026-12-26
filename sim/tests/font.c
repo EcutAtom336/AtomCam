@@ -1,8 +1,11 @@
-#include "app_font.h"
+#include "font_internal.h"
 #include "bsp_font.h"
 #include "simulator_disk.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define CHECK(expr) do { if(!(expr)) { fprintf(stderr, "failed: %s\n", #expr); return 1; } } while(0)
 #define PACK SIM_INTERNAL_DISK BSP_FONT_PATH
@@ -11,8 +14,15 @@ int main(int argc, char **argv)
 {
     lv_init();
     bool fixture = argc == 2 && !strcmp(argv[1], "--fixture");
-    const unsigned cp = 0x732B; /* 猫, not in the built-in UI subset */
+    bool require_ft = argc == 2 && !strcmp(argv[1], "--freetype");
+    const unsigned cp = require_ft ? 0x03A9 : 0x732B; /* Ω or 猫, outside the UI subset */
+    char dir[] = "font-fixture-XXXXXX";
     if(fixture) {
+        CHECK(mkdtemp(dir) && chdir(dir) == 0);
+        CHECK(mkdir(SIM_INTERNAL_DISK, 0700) == 0 && mkdir(SIM_INTERNAL_DISK "/system", 0700) == 0);
+        CHECK(mkdir(SIM_INTERNAL_DISK "/system/fonts", 0700) == 0);
+        FILE *bad = fopen(SIM_INTERNAL_DISK BSP_TTF_PATH, "wb");
+        CHECK(bad && fputs("invalid font", bad) >= 0 && fclose(bad) == 0);
         FILE *out = fopen(PACK, "wb");
         CHECK(out);
         uint8_t bits[8192] = {0};
@@ -30,6 +40,8 @@ int main(int argc, char **argv)
         CHECK(fclose(out) == 0);
     }
     CHECK(app_font_init());
+    if(require_ft) CHECK(font_backend() == FONT_FREETYPE);
+    if(fixture) CHECK(font_backend() == FONT_ACF);
     for(int role = 0; role < 5; ++role) {
         const lv_font_t *font = app_font_get(role);
         lv_font_glyph_dsc_t g;
@@ -37,22 +49,56 @@ int main(int argc, char **argv)
         CHECK(lv_font_get_glyph_dsc(font, &g, 0xF03E, 0) && g.resolved_font == font->fallback->fallback);
         CHECK(lv_font_get_glyph_dsc(font, &g, cp, 0) && g.resolved_font == font->fallback);
         unsigned n = 12 + role * 2;
-        CHECK(g.box_w == n && g.box_h == n && g.adv_w == n);
-        lv_draw_buf_t *buf = lv_draw_buf_create(n, n, LV_COLOR_FORMAT_A8, 0);
+        if(font_backend() == FONT_ACF) CHECK(g.box_w == n && g.box_h == n && g.adv_w == n);
+        else CHECK(g.format == LV_FONT_GLYPH_FORMAT_A8 && g.box_w && g.box_h && g.adv_w);
+        lv_draw_buf_t *buf = lv_draw_buf_create(g.box_w, g.box_h, LV_COLOR_FORMAT_A8, 0);
         CHECK(buf && lv_font_get_glyph_bitmap(&g, buf) == buf);
         unsigned ink = 0;
-        for(unsigned y = 0; y < n; ++y)
-            for(unsigned x = 0; x < n; ++x) {
+        for(unsigned y = 0; y < g.box_h; ++y)
+            for(unsigned x = 0; x < g.box_w; ++x) {
                 unsigned pixel = buf->data[y * buf->header.stride + x];
                 if(fixture) CHECK(pixel == (x % 2 ? 3 : n / 2) * 17);
                 ink += pixel;
             }
         CHECK(ink);
+        uint32_t misses = font_stats.misses, reads = font_stats.reads;
+        CHECK(lv_font_get_glyph_dsc(font, &g, cp, 0));
+        CHECK(lv_font_get_glyph_bitmap(&g, buf) == buf);
+        CHECK(font_stats.misses == misses && font_stats.reads == reads);
         lv_draw_buf_destroy(buf);
     }
     app_font_deinit();
     CHECK(APP_FONT_BODY == &atomcam_font_16);
-    if(fixture) CHECK(remove(PACK) == 0);
+    if(require_ft) {
+        /* Fill a fresh LRU, refresh the oldest, then force one eviction. */
+        CHECK(app_font_init() && font_backend() == FONT_FREETYPE);
+        const lv_font_t *font = APP_FONT_BODY->fallback;
+        lv_font_glyph_dsc_t g;
+        uint32_t codes[257];
+        unsigned count = 0;
+        for(uint32_t c = 0xA1; c < 0x500 && count < 257; ++c) {
+            if(lv_font_get_glyph_dsc(font, &g, c, 0) && g.resolved_font == font) codes[count++] = c;
+        }
+        CHECK(count == 257);
+        /* Reinserting code 0 now evicts 1; the resident set is 2..256, 0. */
+        CHECK(lv_font_get_glyph_dsc(font, &g, codes[0], 0));
+        uint32_t misses = font_stats.misses;
+        CHECK(lv_font_get_glyph_dsc(font, &g, codes[2], 0));
+        CHECK(font_stats.misses == misses);
+        CHECK(lv_font_get_glyph_dsc(font, &g, codes[1], 0));
+        CHECK(font_stats.misses == ++misses);
+        CHECK(lv_font_get_glyph_dsc(font, &g, codes[2], 0));
+        CHECK(font_stats.misses == misses);
+        CHECK(lv_font_get_glyph_dsc(font, &g, codes[3], 0));
+        CHECK(font_stats.misses == misses + 1);
+        app_font_deinit();
+    }
+    if(fixture) {
+        CHECK(remove(PACK) == 0);
+        CHECK(remove(SIM_INTERNAL_DISK BSP_TTF_PATH) == 0);
+        CHECK(!rmdir(SIM_INTERNAL_DISK "/system/fonts") && !rmdir(SIM_INTERNAL_DISK "/system"));
+        CHECK(!rmdir(SIM_INTERNAL_DISK) && !chdir("..") && !rmdir(dir));
+    }
     lv_deinit();
     return 0;
 }

@@ -1,5 +1,6 @@
 #include <string.h>
 #include "app_font.h"
+#include "font_bench.h"
 #include <components/system.h>
 #include <components/avdk_utils/avdk_error.h>
 #include <os/mem.h>
@@ -30,7 +31,7 @@
 #include "storage.h"
 #include "storage_bench.h"
 
-#define BOOT_TOOLS "F3: 测试 NAND  F4: 测试 TF  F5: USB"
+#define BOOT_TOOLS "F1: Font  F3: NAND  F4: TF  F5: USB"
 #include "ui_port.h"
 
 #define TAG "AtomCam UI"
@@ -222,7 +223,7 @@ static void boot_key_event(lv_event_t *event)
 {
     uint32_t key = lv_event_get_key(event);
     if (frame_dirty || (key != ATOMCAM_LV_KEY_SHUTTER && key != LV_KEY_RIGHT && key != LV_KEY_LEFT &&
-                        key != LV_KEY_UP && key != LV_KEY_DOWN)) return;
+                        key != LV_KEY_UP && key != LV_KEY_DOWN && key != LV_KEY_ENTER)) return;
     uint32_t *pending = lv_event_get_user_data(event);
     *pending = key;
     /* The press that dismisses diagnostics must not also act on Home. */
@@ -354,6 +355,12 @@ static void ui_task(beken_thread_arg_t arg)
                 lv_label_set_text(usb_hint, "正在启动读写测试...");
                 lv_label_set_text(prompt, "F2: 停止，请勿拔卡");
             }
+        } else if (!usb_luns && !remote && app_ready && key == LV_KEY_ENTER) {
+            lv_label_set_text(prompt, "Font benchmark...");
+            lv_refr_now(display);
+            present_frame();
+            bool ok = font_bench_run();
+            lv_label_set_text(prompt, ok ? "Font OK - UART / 快门进入主页" : "Font incomplete - UART / 快门进入主页");
         } else if (!usb_luns && app_ready && (key == LV_KEY_UP || key == LV_KEY_DOWN)) {
             bench_drive = key == LV_KEY_DOWN;
             lv_label_set_text(usb_hint, bench_drive ? "向 TF 卡写入 32 MiB？" : "向 SD NAND 写入 32 MiB？");

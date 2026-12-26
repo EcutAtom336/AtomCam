@@ -1,4 +1,4 @@
-#include "app_font.h"
+#include "font_internal.h"
 #include "bsp_font.h"
 #include <string.h>
 
@@ -13,7 +13,18 @@ static const uint16_t cell_offset[] = {0, 72, 170, 298, 460};
 static lv_font_t primary[5], external[5];
 static uint8_t present[MAP_BYTES];
 static uint16_t page_start[256];
-static bool loaded;
+static font_backend_t loaded;
+font_stats_t font_stats;
+
+font_backend_t font_backend(void) { return loaded; }
+
+bool font_read(uint32_t offset, void *dst, uint32_t bytes)
+{
+    ++font_stats.reads;
+    if(!bsp_font_read(offset, dst, bytes)) return false;
+    font_stats.bytes += bytes;
+    return true;
+}
 static struct {
     uint32_t offset;
     uint8_t pixels[200];
@@ -33,7 +44,8 @@ static const uint8_t *cell(uint32_t offset, unsigned size)
         if(cache[i].offset == offset) return cache[i].pixels;
     unsigned i = next_slot;
     cache[i].offset = 0;
-    if(!bsp_font_read(offset, cache[i].pixels, size * size / 2)) return NULL;
+    ++font_stats.misses;
+    if(!font_read(offset, cache[i].pixels, size * size / 2)) return NULL;
     cache[i].offset = offset;
     next_slot = (i + 1) % CACHE_COUNT;
     return cache[i].pixels;
@@ -93,18 +105,28 @@ const lv_font_t *app_font_get(app_font_role_t role)
 
 bool app_font_init(void)
 {
-    if(loaded) return true;
-    uint32_t bytes = bsp_font_open();
-    if(!bytes) return false;
+    return loaded || font_open_backend(FONT_FREETYPE, true) || font_open_backend(FONT_ACF, true);
+}
+
+static bool acf_init(uint32_t bytes)
+{
     char magic[HEADER];
-    if(!bsp_font_read(0, magic, HEADER) || memcmp(magic, "ACFONT01", HEADER) ||
-       !bsp_font_read(HEADER, present, MAP_BYTES)) goto invalid;
+    if(!font_read(0, magic, HEADER) || memcmp(magic, "ACFONT01", HEADER) ||
+       !font_read(HEADER, present, MAP_BYTES)) return false;
     unsigned count = 0;
     for(unsigned i = 0; i < MAP_BYTES; ++i) {
         if(i % 32 == 0) page_start[i / 32] = count;
         count += bit_count(present[i]);
     }
-    if(!count || bytes != HEADER + MAP_BYTES + count * RECORD) goto invalid;
+    return count && bytes == HEADER + MAP_BYTES + count * RECORD;
+}
+
+bool font_open_backend(font_backend_t backend, bool fast_seek)
+{
+    if(loaded || backend == FONT_NONE) return false;
+    font_stats = (font_stats_t){0};
+    uint32_t bytes = bsp_font_open(backend == FONT_FREETYPE, fast_seek);
+    if(!bytes) return false;
     for(unsigned i = 0; i < 5; ++i) {
         primary[i] = *builtin[i];
         external[i] = (lv_font_t){
@@ -114,9 +136,10 @@ bool app_font_init(void)
         };
         primary[i].fallback = &external[i];
     }
-    loaded = true;
-    return true;
-invalid:
+    if(backend == FONT_ACF ? acf_init(bytes) : font_ft_init(bytes, external)) {
+        loaded = backend;
+        return true;
+    }
     bsp_font_close();
     return false;
 }
@@ -124,7 +147,8 @@ invalid:
 void app_font_deinit(void)
 {
     if(!loaded) return;
-    loaded = false;
+    if(loaded == FONT_FREETYPE) font_ft_deinit();
+    loaded = FONT_NONE;
     bsp_font_close();
     memset(cache, 0, sizeof(cache));
     next_slot = 0;

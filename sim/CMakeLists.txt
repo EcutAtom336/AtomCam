@@ -9,6 +9,7 @@ find_package(SDL2 REQUIRED CONFIG)
 find_package(JPEG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(Freetype REQUIRED)
 
 # Pinned to the LVGL revision used by lv_port_linux at import. For offline
 # builds, point FETCHCONTENT_SOURCE_DIR_LVGL at a checkout of that revision.
@@ -47,7 +48,7 @@ add_executable(lvglsim
     bsp/photo_saver.c
 )
 target_include_directories(lvglsim PRIVATE "${app_dir}" bsp)
-target_link_libraries(lvglsim PRIVATE lvgl::lvgl SDL2::SDL2 Threads::Threads)
+target_link_libraries(lvglsim PRIVATE lvgl::lvgl SDL2::SDL2 Threads::Threads Freetype::Freetype)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -63,8 +64,13 @@ if(BUILD_TESTING)
     file(MAKE_DIRECTORY "${test_data}/lcd" "${test_data}/full" "${test_data}/font-test/.int_disk/system/fonts")
     add_executable(test_font tests/font.c bsp/bsp_font.c ${ATOMCAM_FONTS})
     target_include_directories(test_font PRIVATE "${app_dir}" bsp)
-    target_link_libraries(test_font PRIVATE lvgl::lvgl Threads::Threads)
+    target_link_libraries(test_font PRIVATE lvgl::lvgl Threads::Threads Freetype::Freetype)
     add_test(NAME external_font COMMAND test_font --fixture WORKING_DIRECTORY "${test_data}/font-test")
+    find_file(ATOMCAM_TEST_TTF DejaVuSans.ttf PATHS /usr/share/fonts/truetype/dejavu /usr/share/fonts/dejavu)
+    if(ATOMCAM_TEST_TTF)
+        configure_file("${ATOMCAM_TEST_TTF}" "${test_data}/ft-test/.int_disk/system/fonts/ui.ttf" COPYONLY)
+        add_test(NAME freetype_font COMMAND test_font --freetype WORKING_DIRECTORY "${test_data}/ft-test")
+    endif()
     # Startup must still work in LCD-only mode when simulator storage is unusable.
     file(WRITE "${test_data}/lcd/.int_disk" "Not a directory\n")
     add_test(NAME home_lcd_only COMMAND lvglsim --lcd-only --smoke WORKING_DIRECTORY "${test_data}/lcd")

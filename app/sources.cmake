@@ -1,5 +1,7 @@
 # The firmware and simulator build the same Home and application entry point.
 set(ATOMCAM_FONTS
+    "${CMAKE_CURRENT_LIST_DIR}/font_freetype.c"
+    "${CMAKE_CURRENT_LIST_DIR}/font_bench.c"
     "${CMAKE_CURRENT_LIST_DIR}/app_font.c"
     "${CMAKE_CURRENT_LIST_DIR}/fonts/atomcam_font_12.c"
     "${CMAKE_CURRENT_LIST_DIR}/fonts/atomcam_font_14.c"

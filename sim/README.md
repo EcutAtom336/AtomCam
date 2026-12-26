@@ -4,7 +4,7 @@
 
 ## 编译与运行
 
-需要 Linux、CMake ≥ 3.18、C/C++ 编译器、Git、SDL2、libjpeg-turbo 和 libpng 的开发包。首次配置默认通过 Git 下载固定版本的 LVGL（与源模拟器相同的 9.6-dev 提交）。如已有该版本源码，可离线配置：
+需要 Linux、CMake ≥ 3.18、C/C++ 编译器、Git、SDL2、libjpeg-turbo、libpng 和 FreeType（Debian/Ubuntu：`libfreetype-dev`）的开发包。首次配置默认通过 Git 下载固定版本的 LVGL（与源模拟器相同的 9.6-dev 提交）。如已有该版本源码，可离线配置：
 
 ```sh
 cmake -S sim -B sim/build \
@@ -13,9 +13,12 @@ cmake --build sim/build -j
 ctest --test-dir sim/build --output-on-failure
 
 sim/build/lvglsim               # 完整模拟器，默认 320×240 横屏
+sim/build/lvglsim --font-bench  # 比较内置、ACF 和 FreeType；需准备两份外置字库
 sim/build/lvglsim --lcd-only    # 横屏 LCD-only Home，不启用设备按键
 sim/build/lvglsim -W 240 -H 320 # 可选竖屏预览
 ```
+
+[外置字体安装及 benchmark 说明](../tools/fonts/README.md)。如有 DejaVuSans，CTest 还会测试 FreeType 字形与缓存；其他环境可配置 `-DATOMCAM_TEST_TTF=/path/to/font.ttf`（需包含 Ω，且 U+00A1 至 U+04FF 至少有 257 个字形用于 LRU 淘汰测试）。
 
 在线构建时去掉 `-DFETCHCONTENT_SOURCE_DIR_LVGL=...`。测试通过 SDL dummy 驱动检查两个模式都能绘制非空 Home 帧，且完整模式能用按键进入 Settings 后返回。LCD-only 测试故意使用不可用的模拟存储。
 

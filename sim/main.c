@@ -5,6 +5,7 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "font_bench.h"
 #include "bsp_storage.h"
 #include "hw_keys.h"
 #include "main_ui.h"
@@ -131,13 +132,19 @@ static int resolution(const char *arg)
 int main(int argc, char **argv)
 {
     bool lcd_only = false, smoke = false;
+    if (argc == 2 && !strcmp(argv[1], "--font-bench")) {
+        lv_init();
+        bool ok = font_bench_run();
+        lv_deinit();
+        return ok ? 0 : 1;
+    }
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--lcd-only") == 0) lcd_only = true;
         else if (strcmp(argv[i], "--smoke") == 0) smoke = true;
         else if (strcmp(argv[i], "-W") == 0 && i + 1 < argc) width = resolution(argv[++i]);
         else if (strcmp(argv[i], "-H") == 0 && i + 1 < argc) height = resolution(argv[++i]);
         else {
-            fprintf(stderr, "Usage: %s [--lcd-only] [-W width] [-H height] [--smoke]\n", argv[0]);
+            fprintf(stderr, "Usage: %s [--lcd-only] [-W width] [-H height] [--smoke] | --font-bench\n", argv[0]);
             return strcmp(argv[i], "--help") != 0;
         }
     }

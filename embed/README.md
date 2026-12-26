@@ -43,7 +43,7 @@
 | F4 | 9 | `LV_KEY_DOWN`（下） |
 | F2 | 50 | `LV_KEY_LEFT`（左） |
 | F5 | 48 | `LV_KEY_RIGHT`（右） |
-| F1 | 28 | `LV_KEY_ENTER`（确定） |
+| F1 | 28 | `LV_KEY_ENTER`（确定；本地硬件检测页运行[字体 benchmark](../tools/fonts/README.md)） |
 | BTN | 51 | `ATOMCAM_LV_KEY_SHUTTER`（独立快门事件） |
 
 ## 应用操作
