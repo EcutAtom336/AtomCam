@@ -100,12 +100,14 @@ static const void *bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *buf)
 
 const lv_font_t *app_font_get(app_font_role_t role)
 {
+    if(loaded == FONT_TF_TTF) return &external[role];
     return loaded ? &primary[role] : builtin[role];
 }
 
 bool app_font_init(void)
 {
-    return loaded || font_open_backend(FONT_FREETYPE, true) || font_open_backend(FONT_ACF, true);
+    return loaded || font_open_backend(FONT_TF_TTF, true) ||
+           font_open_backend(FONT_FREETYPE, true) || font_open_backend(FONT_ACF, true);
 }
 
 static bool acf_init(uint32_t bytes)
@@ -125,14 +127,16 @@ bool font_open_backend(font_backend_t backend, bool fast_seek)
 {
     if(loaded || backend == FONT_NONE) return false;
     font_stats = (font_stats_t){0};
-    uint32_t bytes = bsp_font_open(backend == FONT_FREETYPE, fast_seek);
+    bsp_font_source_t source = backend == FONT_TF_TTF ? BSP_FONT_TF_TTF :
+                               backend == FONT_FREETYPE ? BSP_FONT_TTF : BSP_FONT_ACF;
+    uint32_t bytes = bsp_font_open(source, fast_seek);
     if(!bytes) return false;
     for(unsigned i = 0; i < 5; ++i) {
         primary[i] = *builtin[i];
         external[i] = (lv_font_t){
             .get_glyph_dsc = describe, .get_glyph_bitmap = bitmap,
             .line_height = builtin[i]->line_height, .base_line = builtin[i]->base_line,
-            .fallback = builtin[i]->fallback,
+            .fallback = backend == FONT_TF_TTF ? builtin[i] : builtin[i]->fallback,
         };
         primary[i].fallback = &external[i];
     }
@@ -147,7 +151,7 @@ bool font_open_backend(font_backend_t backend, bool fast_seek)
 void app_font_deinit(void)
 {
     if(!loaded) return;
-    if(loaded == FONT_FREETYPE) font_ft_deinit();
+    if(loaded != FONT_ACF) font_ft_deinit();
     loaded = FONT_NONE;
     bsp_font_close();
     memset(cache, 0, sizeof(cache));

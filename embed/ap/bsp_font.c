@@ -10,6 +10,7 @@ bsp_font_io_t bsp_font_io(void) { return io; }
 static uint32_t now_us(void) { return (uint32_t)bk_aon_rtc_get_us(); }
 
 static FIL pack;
+static unsigned drive;
 static bool opened;
 static beken_mutex_t mutex;
 
@@ -34,13 +35,15 @@ static bool prepare_seek(const char *path)
     return f_open(&pack, path, FA_READ) == FR_OK;
 }
 
-uint32_t bsp_font_open(bool ttf, bool fast_seek)
+uint32_t bsp_font_open(bsp_font_source_t source, bool fast_seek)
 {
     io = (bsp_font_io_t){0};
-    const char *path = ttf ? ATOMCAM_STORAGE_INTERNAL BSP_TTF_PATH : ATOMCAM_STORAGE_INTERNAL BSP_FONT_PATH;
+    const char *path = source == BSP_FONT_TF_TTF ? ATOMCAM_STORAGE_EXTERNAL BSP_TTF_PATH :
+                       source == BSP_FONT_TTF ? ATOMCAM_STORAGE_INTERNAL BSP_TTF_PATH : ATOMCAM_STORAGE_INTERNAL BSP_FONT_PATH;
+    drive = source == BSP_FONT_TF_TTF ? ATOMCAM_STORAGE_EXTERNAL_DRIVE : ATOMCAM_STORAGE_INTERNAL_DRIVE;
     if(!atomcam_storage_acquire()) return 0;
     uint32_t size = 0;
-    if(atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED &&
+    if(atomcam_storage_volume(drive, NULL) == ATOMCAM_VOLUME_MOUNTED &&
        f_open(&pack, path, FA_READ) == FR_OK && (!fast_seek || prepare_seek(path))) {
         if(f_size(&pack) > 0 && f_size(&pack) <= UINT32_MAX && rtos_init_mutex(&mutex) == BK_OK) {
             size = f_size(&pack);
@@ -57,7 +60,10 @@ bool bsp_font_read(uint32_t offset, void *buffer, uint32_t bytes)
     if(!opened || !atomcam_storage_try_acquire()) return false;
     atomcam_storage_limit_io(rtos_get_time(), 50);
     UINT count = 0;
-    bool ok = atomcam_storage_volume(ATOMCAM_STORAGE_INTERNAL_DRIVE, NULL) == ATOMCAM_VOLUME_MOUNTED;
+    /* A remount may reuse the FATFS address, but not the old file’s mount ID. */
+    const FATFS *fs = NULL;
+    bool ok = atomcam_storage_volume(drive, &fs) == ATOMCAM_VOLUME_MOUNTED &&
+              fs == pack.obj.fs && fs->id == pack.obj.id;
     uint32_t start = now_us();
     ok = ok && f_lseek(&pack, offset) == FR_OK && f_tell(&pack) == offset;
     uint32_t after_seek = now_us();

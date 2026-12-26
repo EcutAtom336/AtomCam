@@ -17,9 +17,13 @@ ctest --test-dir sim/build --output-on-failure
 
 ## 外置补充字库：优先 FreeType
 
-完整应用进入主页前尝试打开板载盘 `/system/fonts/ui.ttf`，失败才尝试 `/system/fonts/ui.acf`，两者都不可用时仅使用内置字库。每次只打开一个外置文件，不在两个文件间逐字回退。查找顺序为内置 MiSans → 已选外置字库 → Montserrat。外置字体不覆盖内置菜单、ASCII 和图标。硬件检测页和 LCD-only 不自动加载外置字库。
+完整应用进入主页前优先打开 **TF 卡** `/system/fonts/ui.ttf`（真机 `1:/system/fonts/ui.ttf`，模拟器 `.ext_disk/system/fonts/ui.ttf`）。使用 TF 时，中文菜单和动态内容优先用 TF 字体，字形查询失败回退到固件 NOR Flash 内的精简 MiSans，再到 Montserrat。ASCII 和 LVGL 图标始终走内置字体。硬件检测页和 LCD-only 不自动加载外置字库。
 
-模拟器从当前工作目录的 `.int_disk` 读取。使用可信的、含 Unicode 字符映射的可缩放字体，例：
+没有 TF、未挂载、文件缺失或初始化失败时沿用板载盘 `0:` 的补字策略：依次尝试 `/system/fonts/ui.ttf`、`/system/fonts/ui.acf`，两者都不可用时仅使用内置字库。板载字库不覆盖内置菜单。每次只打开一个文件，不在两个存储卷间逐字回退。
+
+用读卡器把可信字体复制到 TF 卡后再启动设备。运行期间拔卡，已缓存字形仍可能显示，未缓存字形需要读盘时无法再使用旧挂载的文件；超出内置字库的内容可能缺字。插卡或换卡后重新启动应用加载新字体。模拟器可执行 `mkdir -p .ext_disk/system/fonts && cp .int_disk/system/fonts/ui.ttf .ext_disk/system/fonts/ui.ttf` 测试。
+
+模拟器的板载盘是当前工作目录的 `.int_disk`。使用可信的、含 Unicode 字符映射的可缩放字体，例：
 
 ```sh
 mkdir -p .int_disk/system/fonts
@@ -43,7 +47,7 @@ sim/build/test_font   # 用真实字库检查“猫”字的五个字号
 sim/build/lvglsim
 ```
 
-真机同样复制到 `/system/fonts/ui.acf`。如需在实际 UI 强制使用 ACF，先移走 `ui.ttf`。
+真机同样复制到 `/system/fonts/ui.acf`。如需在实际 UI 强制使用 ACF，先移走两个盘的 `ui.ttf`。
 
 选择 ACF 时读取 `ACFONT01` 文件头和 8192 字节字符位图，校验记录总长度。每个字符按 12/14/16/18/20px 顺序存放五个 4bpp 方格，共 660 字节。仅在内置 MiSans 缺字时按需读取，缓存最近装入的 32 个字形；LVGL 图标保留原有 Montserrat 回退。未安装、文件头或长度错误时继续使用内置字库。存储忙时未缓存字形可能暂时缺失。开机检测和 LCD-only 不访问外置字库。
 
@@ -55,7 +59,7 @@ ACF 支持原始字体覆盖的 Unicode BMP 字符（不含私用区、代理区
 
 ## 字体 benchmark
 
-准备**同一份 MiSans Regular** 的 `ui.ttf` 和 `ui.acf`，两个文件都需要。模拟器在仓库根目录执行 `sim/build/lvglsim --font-bench`，无需 SDL 窗口。真机在本地硬件检测页、板载盘就绪且 USB 未共享时按 **F1**，查看串口 `FontBench`。测试同步执行，结束后再按快门进入主页。缺少后端或字形时会报告 `unavailable` 或样本数不足，模拟器返回非零，其他后端继续测量。
+板载盘准备**同一份 MiSans Regular** 的 `ui.ttf` 和 `ui.acf`，两个文件都需要。可选在 TF 卡放同一份 `ui.ttf`，最后的 `tf-ttf` 组会单独测试 TF（真机启用 Fast Seek）；没有可用 TF 字体则跳过此组。模拟器在仓库根目录执行 `sim/build/lvglsim --font-bench`，无需 SDL 窗口。真机在本地硬件检测页、板载盘就绪且 USB 未共享时按 **F1**，查看串口 `FontBench`。测试同步执行，结束后再按快门进入主页。缺少后端或字形时会报告 `unavailable` 或样本数不足，模拟器返回非零，其他后端继续测量。
 
 每个后端直接取 16px 字形（绕过内置优先级），计时包含 LVGL 描述符查询、读盘、光栅化或点阵展开、写入 A8 绘图缓冲，不含 LCD 刷屏、颜色混合或页面布局。`init` 为打开和初始化，`cold` 为首次取 32 个不同汉字，`warm` 将这 32 字重复 32 轮，`mixed` 接着取 100 个不同汉字（含先前的 32 字），`repeat` 按同样顺序再取这 100 个字。各阶段不清空操作系统页缓存。`us` 是整段微秒数，`reads/bytes` 为该阶段 BSP 逻辑读请求次数和成功字节数，非物理扇区数；`misses` 为外置字形缓存未命中次数；`peak_alloc` 为 FreeType 适配器累计动态内存峰值（字节），内置和 ACF 为静态分配，显示 0 不代表不占内存。
 

@@ -15,13 +15,18 @@ int main(int argc, char **argv)
     lv_init();
     bool fixture = argc == 2 && !strcmp(argv[1], "--fixture");
     bool require_ft = argc == 2 && !strcmp(argv[1], "--freetype");
-    const unsigned cp = require_ft ? 0x03A9 : 0x732B; /* Ω or 猫, outside the UI subset */
+    bool tf = argc == 2 && !strcmp(argv[1], "--tf");
+    const unsigned cp = require_ft || tf ? 0x03A9 : 0x732B; /* Ω or 猫, outside the UI subset */
     char dir[] = "font-fixture-XXXXXX";
     if(fixture) {
         CHECK(mkdtemp(dir) && chdir(dir) == 0);
         CHECK(mkdir(SIM_INTERNAL_DISK, 0700) == 0 && mkdir(SIM_INTERNAL_DISK "/system", 0700) == 0);
         CHECK(mkdir(SIM_INTERNAL_DISK "/system/fonts", 0700) == 0);
-        FILE *bad = fopen(SIM_INTERNAL_DISK BSP_TTF_PATH, "wb");
+        CHECK(!mkdir(SIM_EXTERNAL_DISK, 0700) && !mkdir(SIM_EXTERNAL_DISK "/system", 0700));
+        CHECK(!mkdir(SIM_EXTERNAL_DISK "/system/fonts", 0700));
+        FILE *bad = fopen(SIM_EXTERNAL_DISK BSP_TTF_PATH, "wb");
+        CHECK(bad && fputs("not a TF font", bad) >= 0 && fclose(bad) == 0);
+        bad = fopen(SIM_INTERNAL_DISK BSP_TTF_PATH, "wb");
         CHECK(bad && fputs("invalid font", bad) >= 0 && fclose(bad) == 0);
         FILE *out = fopen(PACK, "wb");
         CHECK(out);
@@ -41,13 +46,18 @@ int main(int argc, char **argv)
     }
     CHECK(app_font_init());
     if(require_ft) CHECK(font_backend() == FONT_FREETYPE);
+    if(tf) CHECK(font_backend() == FONT_TF_TTF);
     if(fixture) CHECK(font_backend() == FONT_ACF);
     for(int role = 0; role < 5; ++role) {
         const lv_font_t *font = app_font_get(role);
         lv_font_glyph_dsc_t g;
-        CHECK(lv_font_get_glyph_dsc(font, &g, 0x76F8, 0) && g.resolved_font == font);
+        bool from_tf = font_backend() == FONT_TF_TTF;
+        CHECK(lv_font_get_glyph_dsc(font, &g, '5', 0) && g.resolved_font == (from_tf ? font->fallback : font));
+        CHECK(lv_font_get_glyph_dsc(font, &g, 0x76F8, 0));
+        if(!tf) CHECK(g.resolved_font == font);
+        else CHECK(g.resolved_font == font || g.resolved_font == font->fallback);
         CHECK(lv_font_get_glyph_dsc(font, &g, 0xF03E, 0) && g.resolved_font == font->fallback->fallback);
-        CHECK(lv_font_get_glyph_dsc(font, &g, cp, 0) && g.resolved_font == font->fallback);
+        CHECK(lv_font_get_glyph_dsc(font, &g, cp, 0) && g.resolved_font == (from_tf ? font : font->fallback));
         unsigned n = 12 + role * 2;
         if(font_backend() == FONT_ACF) CHECK(g.box_w == n && g.box_h == n && g.adv_w == n);
         else CHECK(g.format == LV_FONT_GLYPH_FORMAT_A8 && g.box_w && g.box_h && g.adv_w);
@@ -94,6 +104,9 @@ int main(int argc, char **argv)
         app_font_deinit();
     }
     if(fixture) {
+        CHECK(remove(SIM_EXTERNAL_DISK BSP_TTF_PATH) == 0);
+        CHECK(!rmdir(SIM_EXTERNAL_DISK "/system/fonts") && !rmdir(SIM_EXTERNAL_DISK "/system"));
+        CHECK(!rmdir(SIM_EXTERNAL_DISK));
         CHECK(remove(PACK) == 0);
         CHECK(remove(SIM_INTERNAL_DISK BSP_TTF_PATH) == 0);
         CHECK(!rmdir(SIM_INTERNAL_DISK "/system/fonts") && !rmdir(SIM_INTERNAL_DISK "/system"));

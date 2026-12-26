@@ -1,7 +1,7 @@
 #pragma once
 #include "app_font.h"
 
-typedef enum { FONT_NONE, FONT_ACF, FONT_FREETYPE } font_backend_t;
+typedef enum { FONT_NONE, FONT_ACF, FONT_FREETYPE, FONT_TF_TTF } font_backend_t;
 typedef struct {
     uint32_t reads, bytes, misses, peak_alloc;
 } font_stats_t;

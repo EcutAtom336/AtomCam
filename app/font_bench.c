@@ -83,6 +83,7 @@ bool font_bench_run(void)
 #ifdef ATOMCAM_EMBEDDED
         {"freetype-fast", FONT_FREETYPE, true},
 #endif
+        {"tf-ttf", FONT_TF_TTF, true},
     };
     bool ok = true;
     font_stats = (font_stats_t){0};
@@ -91,6 +92,10 @@ bool font_bench_run(void)
         bool external = runs[i].backend != FONT_NONE;
         uint32_t start = now_us();
         if(external && !font_open_backend(runs[i].backend, runs[i].fast)) {
+            if(runs[i].backend == FONT_TF_TTF) {
+                REPORT("%s unavailable (optional)", name);
+                continue;
+            }
             REPORT("%s unavailable", name);
             ok = false;
             continue;
@@ -105,7 +110,7 @@ bool font_bench_run(void)
                    (unsigned)io.clmt_words, (unsigned)io.map_us, (unsigned)io.seek_us, (unsigned)io.read_us);
         }
 #endif
-        const lv_font_t *font = external ? APP_FONT_BODY->fallback : APP_FONT_BODY;
+        const lv_font_t *font = external && runs[i].backend != FONT_TF_TTF ? APP_FONT_BODY->fallback : APP_FONT_BODY;
         if(!measure(name, font, buf, "cold", 32, 32) ||
            !measure(name, font, buf, "warm", 32, 1024) ||
            !measure(name, font, buf, "mixed", 100, 100) ||

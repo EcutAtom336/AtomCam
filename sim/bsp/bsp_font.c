@@ -9,10 +9,12 @@ void bsp_font_unlock(void) { pthread_mutex_unlock(&mutex); }
 
 static FILE *pack;
 
-uint32_t bsp_font_open(bool ttf, bool fast_seek)
+uint32_t bsp_font_open(bsp_font_source_t source, bool fast_seek)
 {
     (void)fast_seek; /* FatFs CLMT is device-only. */
-    pack = fopen(ttf ? SIM_INTERNAL_DISK BSP_TTF_PATH : SIM_INTERNAL_DISK BSP_FONT_PATH, "rb");
+    const char *path = source == BSP_FONT_TF_TTF ? SIM_EXTERNAL_DISK BSP_TTF_PATH :
+                       source == BSP_FONT_TTF ? SIM_INTERNAL_DISK BSP_TTF_PATH : SIM_INTERNAL_DISK BSP_FONT_PATH;
+    pack = fopen(path, "rb");
     if(!pack) return 0;
     if(fseek(pack, 0, SEEK_END) == 0) {
         long size = ftell(pack);
