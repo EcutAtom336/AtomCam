@@ -174,6 +174,21 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
 
 实板验收：分别无卡和带卡启动，确认枚举出一个和两个磁盘、容量正确；在两盘分别复制不同的测试文件，安全退出后重进并比对文件内容，再退出拍照并验证相册。检查仅接充电器按快门仍能进 Home，以及多次 F5/F2 循环。
 
+## USB 拖拽升级（开发版）
+
+首次必须用 UART 写入包含本功能和 8 MiB 新布局 Bootloader 的完整 `all-app.bin`。之后在下文的编译环境中将 `make -C embed bk7258` 的目标改为 `update`，生成 `embed/build/bk7258/embed/package/UPDATE.ACM`。普通 `bk7258` 目标不会刷新此文件。仅使用自己编译或来源可信的包，布局标签和 CRC32 **不是签名**，不防伪造或降级。
+
+1. 保证电池或独立供电充足。在 `Hardware check` 按 F5，复制 `UPDATE.ACM` 到**板载 SD NAND 根目录**，不是 TF 卡。不要把 `.bin` 或 `.rbl` 改名冒充升级包。
+2. 在电脑安全弹出全部卷，再断开数据线、按 F2 退出共享。重新挂载成功后若检测到该文件，按 **F2 取消**，或按**快门确认升级**。普通开机不会扫描或自动安装。文件会保留，完成后请自行删除，避免下次退出 USB 时再次提示。
+3. 确认后等待校验和写入，期间不响应按键，串口 `AtomCam OTA` 报告进度。失败不主动重启；成功后自动重启，由 Bootloader 安装 CP 和 AP。**直到新固件启动前都不要断电。** 非 A/B 升级，无自动回滚保证；无法启动时用 UART 恢复完整镜像。
+
+`UPDATE.ACM` 是布局标识 `AtomCam-BK7258-8M-v1`（含末尾 LF）加原始 `app_pack.rbl`。先检查 RBL 头、大小及包体 CRC，再分扇区擦写 OTA 区并逐块回读，最后提交 RBL 头。不会更新 Bootloader 或迁移分区。主机模拟测试（先生成升级包）：
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iembed/ap embed/ap/update.c embed/tests/update_test.c -o /tmp/atomcam-update-test
+/tmp/atomcam-update-test embed/build/bk7258/embed/package/UPDATE.ACM
+```
+
 ## 本机编译
 
 本次使用 `/home/zhujiatao/my_proj/armino/bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=...` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：

@@ -10,10 +10,12 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "atomcam_build_id.h"
 #include "bsp_storage.h"
 #include "atomcam_gc2145.h"
 #include "keypad.h"
 #include "usb_storage.h"
+#include "update.h"
 #include "lcd_display.h"
 #include "storage.h"
 #include "storage_bench.h"
@@ -194,6 +196,10 @@ static void ui_task(beken_thread_arg_t arg)
     lv_obj_t *tf = boot_label(boot, "TF card: Checking...", 120);
     lv_obj_t *keys = boot_label(boot, "Keypad: Checking...", 144);
     lv_obj_t *prompt = boot_label(boot, "Checking hardware...", 190);
+    lv_obj_t *build = boot_label(boot, ATOMCAM_BUILD_ID, 0);
+    lv_obj_set_style_text_color(build, lv_color_hex(0xaab4c0), 0);
+    lv_obj_align(build, LV_ALIGN_BOTTOM_MID, 0, -5);
+    BK_LOGI(TAG, "Build: %s\r\n", ATOMCAM_BUILD_ID);
     lv_refr_now(display);
     present_frame();
 
@@ -210,6 +216,7 @@ static void ui_task(beken_thread_arg_t arg)
     bool app_ready = bsp_storage_init() == 0;
     uint32_t pending = 0;
     unsigned usb_luns = 0;
+    bool offer_update = false;
     int bench_drive = -1, bench_pass = 0;
     lv_indev_t *keypad = atomcam_keypad_create();
     lv_group_t *boot_group = keypad ? lv_group_create() : NULL;
@@ -235,7 +242,29 @@ static void ui_task(beken_thread_arg_t arg)
         uint32_t delay = lv_timer_handler();
         uint32_t key = pending;
         pending = 0;
-        if (bench_pass) {
+        if (offer_update) {
+            if (key == LV_KEY_LEFT || key == ATOMCAM_LV_KEY_SHUTTER) {
+                offer_update = false;
+                lv_label_set_text(usb_hint, BOOT_TOOLS);
+                lv_label_set_text(prompt, "Press shutter to enter Home");
+                if (key == ATOMCAM_LV_KEY_SHUTTER) {
+                    lv_label_set_text(usb_hint, "Checking and staging update");
+                    lv_label_set_text(prompt, "Do not turn off power!");
+                    lv_refr_now(display);
+                    present_frame();
+                    if (update_install()) {
+                        lv_label_set_text(usb_hint, "Rebooting to install update");
+                        lv_refr_now(display);
+                        present_frame();
+                        rtos_delay_milliseconds(500);
+                        bk_reboot();
+                        for (;;) rtos_delay_milliseconds(1000);
+                    }
+                    lv_label_set_text(usb_hint, BOOT_TOOLS);
+                    lv_label_set_text(prompt, "Update failed. See UART");
+                }
+            }
+        } else if (bench_pass) {
             if (key == LV_KEY_LEFT) storage_bench_cancel();
             int current = storage_bench_status();
             if (current != bench_pass) {
@@ -278,6 +307,11 @@ static void ui_task(beken_thread_arg_t arg)
                 lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
                 lv_label_set_text(prompt, app_ready ? "Press shutter to enter Home" : "Press shutter to retry SD NAND");
                 BK_LOGI(TAG, "USB storage stopped\r\n");
+                offer_update = app_ready && update_present();
+                if (offer_update) {
+                    lv_label_set_text(usb_hint, "Install UPDATE.ACM from NAND?");
+                    lv_label_set_text(prompt, "Shutter: Update   F2: Cancel");
+                }
             } else {
                 lv_label_set_text(prompt, "USB busy. Wait, then retry F2");
             }

@@ -22,7 +22,7 @@ set(incs . "${app_dir}" "${fatfs_dir}" "${gc2145_dir}")
 set(srcs
     ap_main.c lcd_display.c ui_port.c keypad.c
     gc2145_port.c "${gc2145_dir}/gc2145.c" bsp_camera.c dvp_stream.c bsp_photo.c photo_jpeg.c photo_id.c photo_job.c
-    storage.c storage_bench.c usb_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
+    storage.c storage_bench.c usb_storage.c update.c update_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
     ${ATOMCAM_APP_CORE} ${ATOMCAM_APP_FEATURES} "${app_dir}/gallery_media.c"
 )
 set(priv_req media_service multimedia media_utils lvgl)
@@ -32,6 +32,13 @@ armino_component_register(
     INCLUDE_DIRS "${incs}"
     PRIV_REQUIRES "${priv_req}"
 )
+
+set(build_id_header "${CMAKE_CURRENT_BINARY_DIR}/atomcam_build_id.h")
+add_custom_target(atomcam_build_id
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${build_id_header}" -P "${CMAKE_CURRENT_LIST_DIR}/build_id.cmake"
+    BYPRODUCTS "${build_id_header}" VERBATIM)
+add_dependencies(${COMPONENT_LIB} atomcam_build_id)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Only include the settings header; do not compile ESP-IDF camera sources.
 target_include_directories(${COMPONENT_LIB} PRIVATE "${esp_camera_dir}")

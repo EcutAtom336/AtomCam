@@ -1,0 +1,76 @@
+/* Run against a real `make update` artifact, no device access. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "update.h"
+
+static uint8_t file[UPDATE_CAPACITY + sizeof(UPDATE_TAG)], nor[UPDATE_CAPACITY];
+static unsigned size, erases, commits;
+static bool fail_erase, fail_write, bad_read, bad_header, change_source;
+
+static bool source(void *ctx, uint32_t off, uint8_t *buf, unsigned len)
+{
+    assert(ctx == file && off + len <= size);
+    memcpy(buf, file + off, len);
+    if (change_source && erases && off > 4096) buf[0] ^= 1;
+    return true;
+}
+
+static bool erase(uint32_t off)
+{
+    assert(off % 4096 == 0 && off < sizeof(nor));
+    if (fail_erase) return false;
+    ++erases;
+    memset(nor + off, 0xff, 4096);
+    return true;
+}
+
+static bool program(uint32_t off, const uint8_t *buf, unsigned len)
+{
+    assert(off + len <= sizeof(nor) && nor[0] == 0xff);
+    if (fail_write) return false;
+    if (!off) ++commits;
+    for (unsigned i = 0; i < len; ++i) assert(nor[off + i] == 0xff);
+    memcpy(nor + off, buf, len);
+    return true;
+}
+
+static bool readback(uint32_t off, uint8_t *buf, unsigned len)
+{
+    assert(off + len <= sizeof(nor));
+    memcpy(buf, nor + off, len);
+    if (off ? bad_read : bad_header) buf[0] ^= 1;
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    FILE *f = fopen(argv[1], "rb");
+    assert(f);
+    size = fread(file, 1, sizeof(file), f);
+    assert(feof(f) && size > 4096 && !ferror(f));
+    fclose(f);
+    const update_io_t io = {file, source, erase, program, readback};
+    const unsigned tag = sizeof(UPDATE_TAG) - 1;
+    assert(update_stage(&io, 0) && update_stage(&io, size - 1));
+    assert(update_stage(&io, UPDATE_CAPACITY + tag + 1));
+    unsigned faults[] = {0, tag, tag + 32, tag + 92, size - 1};
+    for (unsigned i = 0; i < sizeof(faults) / sizeof(*faults); ++i) {
+        file[faults[i]] ^= 1;
+        assert(update_stage(&io, size));
+        file[faults[i]] ^= 1;
+    }
+    assert(!erases && !commits);
+    bool *failures[] = {&fail_erase, &fail_write, &bad_read, &change_source, &bad_header};
+    for (unsigned i = 0; i < sizeof(failures) / sizeof(*failures); ++i) {
+        *failures[i] = true;
+        assert(update_stage(&io, size));
+        assert(nor[0] != 'R');
+        *failures[i] = false;
+    }
+    assert(commits == 1); /* Only the failed header verification reached commit. */
+    assert(!update_stage(&io, size));
+    assert(commits == 2 && !memcmp(file + tag, nor, size - tag));
+    puts("OTA staging tests passed");
+}
