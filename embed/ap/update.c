@@ -59,6 +59,8 @@ const char *update_stage(const update_io_t *io, uint32_t file_size, const char *
      * checks the source again and reads back every NOR write before commit. */
     for (unsigned pass = 0; pass < 2; pass++) {
         uint32_t crc = UINT32_MAX;
+        unsigned percent = 0;
+        if (pass && io->progress) io->progress(io->progress_ctx, 0);
         for (uint32_t pos = HEADER; pos < size;) {
             unsigned n = BLOCK - pos % BLOCK;
             if (n > size - pos) n = size - pos;
@@ -71,6 +73,14 @@ const char *update_stage(const update_io_t *io, uint32_t file_size, const char *
                     return "payload verify";
             }
             pos += n;
+            if (pass && io->progress) {
+                /* Count verified bytes only; the header is written last. */
+                unsigned next = (pos - HEADER) * 100u / size;
+                if (next != percent) {
+                    percent = next;
+                    io->progress(io->progress_ctx, percent);
+                }
+            }
         }
         if (~crc != le32(h + 76)) return "payload CRC";
     }
@@ -79,5 +89,6 @@ const char *update_stage(const update_io_t *io, uint32_t file_size, const char *
         io->erase_sector(0);
         return "header verify";
     }
+    if (io->progress) io->progress(io->progress_ctx, 100);
     return NULL;
 }

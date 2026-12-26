@@ -43,6 +43,19 @@ static bool readback(uint32_t off, uint8_t *buf, unsigned len)
     return true;
 }
 
+static int last_percent = -1;
+
+static void progress(void *ctx, unsigned percent)
+{
+    assert(ctx == nor && percent <= 100);
+    assert(last_percent < 0 ? percent == 0 : (int)percent > last_percent);
+    if (percent == 100) {
+        assert(last_percent > 0);
+        assert(!memcmp(file + UPDATE_META_SIZE, nor, size - UPDATE_META_SIZE));
+    }
+    last_percent = (int)percent;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -51,7 +64,7 @@ int main(int argc, char **argv)
     size = fread(file, 1, sizeof(file), f);
     assert(feof(f) && size > 4096 && !ferror(f));
     fclose(f);
-    const update_io_t io = {file, source, erase, program, readback};
+    const update_io_t io = {file, source, erase, program, readback, progress, nor};
     const unsigned tag = UPDATE_META_SIZE;
     char target[UPDATE_ID_SIZE];
     assert(!update_filename("UPDATE.ACM", target));
@@ -71,16 +84,20 @@ int main(int argc, char **argv)
         assert(update_stage(&io, size, target));
         file[faults[i]] ^= 1;
     }
-    assert(!erases && !commits);
+    assert(!erases && !commits && last_percent == -1);
     bool *failures[] = {&fail_erase, &fail_write, &bad_read, &change_source, &bad_header};
     for (unsigned i = 0; i < sizeof(failures) / sizeof(*failures); ++i) {
+        erases = 0;
         *failures[i] = true;
         assert(update_stage(&io, size, target));
         assert(nor[0] != 'R');
+        assert(last_percent >= 0 && last_percent < 100);
+        last_percent = -1;
         *failures[i] = false;
     }
     assert(commits == 1); /* Only the failed header verification reached commit. */
     assert(!update_stage(&io, size, target));
+    assert(last_percent == 100);
     assert(commits == 2 && !memcmp(file + tag, nor, size - tag));
     puts("OTA staging tests passed");
 }

@@ -67,7 +67,7 @@ static bool read_flash(uint32_t off, uint8_t *buf, unsigned len)
            bk_flash_read_bytes(OTA_BASE + off, buf, len) == BK_OK;
 }
 
-bool update_install(const char *target)
+bool update_install(const char *target, update_progress_t progress, void *progress_ctx)
 {
     char path[sizeof(ROOT UPDATE_PREFIX UPDATE_SUFFIX) + UPDATE_ID_SIZE];
     snprintf(path, sizeof(path), ROOT UPDATE_PREFIX "%s" UPDATE_SUFFIX, target);
@@ -80,7 +80,8 @@ bool update_install(const char *target)
     FIL file;
     const char *error = "open";
     if (f_open(&file, path, FA_READ) == FR_OK) {
-        const update_io_t io = { &file, source_read, erase_sector, write_flash, read_flash };
+        const update_io_t io = { &file, source_read, erase_sector, write_flash, read_flash,
+                                 progress, progress_ctx };
         error = f_size(&file) > UINT32_MAX ? "size" : update_stage(&io, (uint32_t)f_size(&file), target);
         f_close(&file);
         if (!error) {

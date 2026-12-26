@@ -159,6 +159,15 @@ static void present_frame(void)
     /* Both frames are in use: keep only the latest update and retry. */
 }
 
+static void ota_progress(void *ctx, unsigned percent)
+{
+    lv_obj_t *prompt = ctx;
+    if (percent == 100) lv_label_set_text(prompt, "100% Rebooting. Keep power on!");
+    else lv_label_set_text_fmt(prompt, "OTA %u%%. Keep power on!", percent);
+    lv_refr_now(lv_obj_get_display(prompt));
+    present_frame();
+}
+
 static lv_obj_t *boot_label(lv_obj_t *screen, const char *text, int32_t y)
 {
     lv_obj_t *label = lv_label_create(screen);
@@ -369,13 +378,10 @@ static void ui_task(beken_thread_arg_t arg)
                 session.mode = USB_LOCAL;
                 if (status == UPDATE_READY) {
                     lv_label_set_text_fmt(usb_hint, "To: %s", target);
-                    lv_label_set_text(prompt, "Updating. Keep power on!");
+                    lv_label_set_text(prompt, "Checking OTA. Keep power on!");
                     lv_refr_now(display);
                     present_frame();
-                    if (update_install(target)) {
-                        lv_label_set_text(prompt, "Rebooting. Keep power on!");
-                        lv_refr_now(display);
-                        present_frame();
+                    if (update_install(target, ota_progress, prompt)) {
                         rtos_delay_milliseconds(500);
                         bk_reboot();
                         for (;;) rtos_delay_milliseconds(1000);
