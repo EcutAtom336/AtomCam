@@ -7,7 +7,7 @@
 #include <os/os.h>
 #include <components/usb.h>
 #endif
-#include <components/cherryusb/usbd_core.h>
+#include "usb_speed.h"
 #include <components/cherryusb/usb_msc.h>
 #include <components/cherryusb/usb_scsi.h>
 
@@ -16,10 +16,11 @@
 #define BLOCK 512u
 
 /* Development IDs only. Replace with assigned IDs before distribution. */
-static const uint8_t descriptors[] = {
+static uint8_t descriptors[] = {
     USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0, 0, 0, 0x1209, 0x0001, 0x0100, 1),
     USB_CONFIG_DESCRIPTOR_INIT((9 + MSC_DESCRIPTOR_LEN), 1, 1, USB_CONFIG_BUS_POWERED, 500),
     MSC_DESCRIPTOR_INIT(0, EP_OUT, EP_IN, 0),
+    ATOMCAM_USB_QUALIFIER,
     USB_LANGID_INIT(1033),
     16, 3, 'A',0,'t',0,'o',0,'m',0,'C',0,'a',0,'m',0,
     16, 3, 'S',0,'t',0,'o',0,'r',0,'a',0,'g',0,'e',0,
@@ -271,7 +272,7 @@ bool atomcam_usb_start(unsigned luns)
     /* Only a successful close clears the SDK interface list. An open
      * failure must not append the same intrusive list node on retry. */
     if (!registered) {
-        usbd_desc_register(descriptors);
+        atomcam_usb_register(descriptors);
         usbd_add_interface(&intf);
         usbd_add_endpoint(&in);
         usbd_add_endpoint(&out);

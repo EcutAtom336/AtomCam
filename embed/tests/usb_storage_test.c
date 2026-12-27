@@ -46,8 +46,10 @@ static int rtos_pop_from_queue(void **q, void *item, unsigned wait)
     *(usb_event_t *)item = queue[head++ % 8];
     return 0;
 }
-void usbd_desc_register(const uint8_t *d)
+#include "usb_speed_test.h"
+void atomcam_usb_register(uint8_t *d)
 {
+    check_usb_speeds(d, false);
     unsigned i = 0;
     while (i < sizeof(descriptors) && d[i]) i += d[i];
     assert(i == sizeof(descriptors) - 1);

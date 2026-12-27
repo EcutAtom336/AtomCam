@@ -39,6 +39,19 @@ if(ATOMCAM_TF_EDGE_DIAG)
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ATOMCAM_TF_EDGE_DIAG=$<BOOL:${ATOMCAM_TF_EDGE_DIAG}>)
 
+# Wrap only the MUSB device port; leave the shared SDK and host driver intact.
+get_target_property(usb_dir __armino_bk_usb SOURCE_DIR)
+get_target_property(usb_sources __armino_bk_usb SOURCES)
+set(usb_port ${usb_sources})
+list(FILTER usb_port INCLUDE REGEX "(^|/)usb_dc_beken_musb_mhdrc[.]c$")
+list(LENGTH usb_port port_count)
+if(NOT port_count EQUAL 1)
+    message(FATAL_ERROR "Review AtomCam HS wrapper: expected one MUSB device port")
+endif()
+list(REMOVE_ITEM usb_sources ${usb_port})
+set_property(TARGET __armino_bk_usb PROPERTY SOURCES ${usb_sources} "${CMAKE_CURRENT_LIST_DIR}/usb_musb.c")
+target_include_directories(__armino_bk_usb PRIVATE "${usb_dir}/CherryUSB/port/beken_musb")
+
 set(build_id_header "${CMAKE_CURRENT_BINARY_DIR}/atomcam_build_id.h")
 add_custom_target(atomcam_build_id
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${build_id_header}" -P "${CMAKE_CURRENT_LIST_DIR}/build_id.cmake"

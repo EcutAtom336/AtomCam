@@ -51,8 +51,10 @@ static size_t ef_get_env_blob(const char *key, void *dst, size_t n, size_t *len)
 }
 static int ef_del_env(const char *key) { assert(key && stored); stored = false; return 0; }
 #include "../ap/usb_control.c"
-void usbd_desc_register(const uint8_t *d)
+#include "usb_speed_test.h"
+void atomcam_usb_register(uint8_t *d)
 {
+    check_usb_speeds(d, true);
     unsigned pos = 0;
     while (pos < sizeof(descriptors) && d[pos]) pos += d[pos];
     assert(pos == sizeof(descriptors) - 1 && d[20] == 34);

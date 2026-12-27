@@ -10,7 +10,7 @@
 #include <components/usb.h>
 #include <easyflash.h>
 #endif
-#include <components/cherryusb/usbd_core.h>
+#include "usb_speed.h"
 
 #define TAG "AtomCam HID"
 #define SESSION_KEY "ac_usb_v2"
@@ -27,12 +27,13 @@ static const uint8_t report[] = {
     0x06,0x00,0xff, 0x09,1, 0xa1,1, 0x15,0, 0x26,0xff,0, 0x75,8,
     0x95,REPORT_SIZE, 0x09,2, 0xb1,2, 0x09,3, 0x81,2, 0xc0
 };
-static const uint8_t descriptors[] = {
+static uint8_t descriptors[] = {
     USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0, 0, 0, 0x1209, 0x0002, 0x0100, 1),
     USB_CONFIG_DESCRIPTOR_INIT(34, 1, 1, USB_CONFIG_BUS_POWERED, 500),
     9,4,0,0,1,3,0,0,0,
     9,0x21,0x11,1,0,1,0x22,sizeof(report),0,
     7,5,0x81,3,64,0,8,
+    ATOMCAM_USB_QUALIFIER,
     USB_LANGID_INIT(1033),
     16,3,'A',0,'t',0,'o',0,'m',0,'C',0,'a',0,'m',0,
     32,3,'A',0,'t',0,'o',0,'m',0,'C',0,'a',0,'m',0,' ',0,'C',0,'o',0,'n',0,'t',0,'r',0,'o',0,'l',0,
@@ -104,7 +105,7 @@ bool usb_control_open(void)
     if (opened) return true;
     __atomic_store_n(&state, BUSY, __ATOMIC_RELEASE);
     if (!registered) {
-        usbd_desc_register(descriptors);
+        atomcam_usb_register(descriptors);
         usbd_add_interface(&intf);
         usbd_add_endpoint(&input);
         registered = true;

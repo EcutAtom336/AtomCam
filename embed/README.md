@@ -181,6 +181,7 @@ AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和
 - 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。进 Home 时只保留 HID 控制通道，不自动共享文件；从 Home 也可由电脑发命令让设备重启进入单盘传输模式，见下文。
 - 只导出已挂载的板载 SD NAND（LUN 0）和进入时已挂载的 TF（可选 LUN 1），不导出启动 NOR。**两个盘都可写**，包括 `0:/app_config.txt`；首次测试先备份，不要接受电脑的格式化提示。盘符和卷标由电脑及文件系统决定。
 - 在电脑上安全弹出全部磁盘，拔线后按 **F2（左）** 结束 USB，确认重新挂载成功，再按快门进入 Home。拔线不会自动退出，不能用 F2 代替电脑安全弹出。传输时不要拔卡、换卡或断电；换 TF 请先退出再重新进入。TF 拔出一旦被采样就会锁定为无介质，直到退出。
+- HID 和 MSC 均启用 USB 2.0 HS 协商，支持 FS 回退。`ap/usb_musb.c` 仅包装本项目 AP 的 SDK MUSB 设备驱动，不修改共享 SDK。`ap/usb_speed.h` 按 SETUP 时的 HSMODE 选择配置或另一速率配置；两种模式均提供 Device Qualifier。MSC Bulk 包长 HS 512 / FS 64 字节，HID 轮询周期均为 8 ms。实机用 `lsusb -t` 检查两种模式分别为 `480M`（HS）或 `12M`（FS），用 `lsusb -v -d 1209:0001` 检查 MSC 两个端点的 `wMaxPacketSize`，再用测试盘做文件读写回校。仅凭 `bcdUSB 2.00` 不能判断协商速率。
 - `ap/usb_storage.c` 使用 SDK CherryUSB Device 核心，自行处理 MSC Bulk-Only/SCSI（SDK 自带 `CONFIG_USBD_MSC` 示例硬编码 SDIO，必须保持关闭）。USB 中断向队列发事件，开机 UI 任务在应用启动前独占存储锁，卸载 FatFs，处理扇区读写，退出时关闭 USB、同步并重挂。没有 Host 供电控制，不操作 F1。当前 VID/PID 和固定序列号仅用于开发，量产前需更换。
 - 主机模拟测试（仓库根目录，`sdk` 指向下文所述 SDK）：
 
