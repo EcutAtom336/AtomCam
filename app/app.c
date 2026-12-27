@@ -515,6 +515,12 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
             player_open();
 #endif
             break;
+#ifdef ATOMCAM_EMBEDDED
+        case MAIN_UI_FEATURE_REBOOT:
+            if(photo_saving) status_bar_set_title("保存中，稍后重启");
+            else bsp_system_request_reboot();
+            break;
+#endif
         case MAIN_UI_FEATURE_SETTINGS:
 #ifdef ATOMCAM_EMBEDDED
             if(photo_saving) {

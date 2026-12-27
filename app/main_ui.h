@@ -13,6 +13,9 @@ typedef enum {
     MAIN_UI_FEATURE_SETTINGS,
     MAIN_UI_FEATURE_PLAYER,
     MAIN_UI_FEATURE_FILES,
+#ifdef ATOMCAM_EMBEDDED
+    MAIN_UI_FEATURE_REBOOT,
+#endif
 } main_ui_feature_t;
 
 typedef void (*main_ui_cb_t)(main_ui_feature_t feature, void * user_data);

@@ -73,6 +73,15 @@ static int send(unsigned cmd, const char *target)
 int main(void)
 {
     assert(!usb_control_boot().mode && usb_control_open());
+    assert(!usb_control_connected());
+    intf.notify_handler(USBD_EVENT_CONFIGURED, NULL);
+    assert(usb_control_connected());
+    intf.notify_handler(USBD_EVENT_SUSPEND, NULL);
+    assert(!usb_control_connected());
+    intf.notify_handler(USBD_EVENT_RESUME, NULL);
+    assert(usb_control_connected());
+    intf.notify_handler(USBD_EVENT_DISCONNECTED, NULL);
+    assert(!usb_control_connected());
     assert(send(1, NEXT) < 0);
     usb_control_poll(true);
     uint8_t payload[49], *buf = payload;

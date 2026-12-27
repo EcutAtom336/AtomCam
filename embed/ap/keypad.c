@@ -90,7 +90,8 @@ void bsp_input_set_callback(bsp_key_callback_t callback, void *user_data)
 
 bool atomcam_keypad_poll(bool wake_only)
 {
-    if (!app_callback) return false;
+    /* During diagnostics LVGL already sampled the keys in keypad_read(). */
+    if (!app_callback) return active_key < KEY_COUNT;
     unsigned key = sample_keys();
     if (key == reported_key) return key < KEY_COUNT;
     static bool wake_key;

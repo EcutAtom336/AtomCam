@@ -81,7 +81,26 @@ static int control(struct usb_setup_packet *setup, uint8_t **buf, uint32_t *len)
     return 0;
 }
 
+/* No VBUS sense or device-mode disconnect IRQ on this board. Unplug
+ * stops SOFs and raises SUSPEND, as does host-initiated bus suspend. */
+static bool connected;
+
+static void notify(uint8_t event, void *arg)
+{
+    (void)arg;
+    if (event == USBD_EVENT_CONFIGURED || event == USBD_EVENT_RESUME || event == USBD_EVENT_RESET)
+        __atomic_store_n(&connected, true, __ATOMIC_RELEASE);
+    else if (event == USBD_EVENT_SUSPEND || event == USBD_EVENT_DISCONNECTED || event == USBD_EVENT_ERROR)
+        __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
+}
+
+bool usb_control_connected(void)
+{
+    return opened && __atomic_load_n(&connected, __ATOMIC_ACQUIRE);
+}
+
 static struct usbd_interface intf = {
+    .notify_handler = notify,
     .class_interface_handler = control, .hid_report_descriptor = report,
     .hid_report_descriptor_len = sizeof(report)
 };
@@ -110,6 +129,7 @@ bool usb_control_open(void)
         usbd_add_endpoint(&input);
         registered = true;
     }
+    __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
     opened = bk_usb_open(USB_DEVICE_MODE) == BK_OK;
     if (!opened) BK_LOGE(TAG, "HID open failed\r\n");
     return opened;

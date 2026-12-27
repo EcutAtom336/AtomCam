@@ -24,5 +24,14 @@ int main(void)
     assert(home_idle_update(&idle, 800000, true, false) == HOME_LIT);
     assert(home_idle_update(&idle, 830000, true, false) == HOME_DARK);
     assert(home_idle_update(&idle, 830001, true, true) == HOME_LIT);
+    /* Diagnostics never sleep, even without a host. */
+    assert(screen_idle_update(&idle, 0, false, true, false, true) == HOME_LIT);
+    assert(screen_idle_update(&idle, 30000, false, true, false, false) == HOME_DARK);
+    assert(screen_idle_update(&idle, 150000, false, true, false, false) == HOME_DARK);
+    assert(screen_idle_update(&idle, 151000, false, true, false, true) == HOME_LIT);
+    assert(screen_idle_update(&idle, 181000, true, false, true, false) == HOME_DARK);
+    assert(screen_idle_update(&idle, 271000, true, false, true, false) == HOME_DARK);
+    assert(screen_idle_update(&idle, 272000, true, false, false, false) == HOME_SLEEP);
+    assert(screen_idle_update(&idle, 273000, false, false, true, false) == HOME_LIT);
     puts("Home idle tests passed");
 }

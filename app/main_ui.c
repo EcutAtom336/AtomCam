@@ -15,6 +15,9 @@ static const feature_item_t feature_items[] = {
     { LV_SYMBOL_IMAGE,   "相机", MAIN_UI_FEATURE_CAMERA },
     { LV_SYMBOL_AUDIO,   "播放器", MAIN_UI_FEATURE_PLAYER },
     { LV_SYMBOL_DIRECTORY, "文件", MAIN_UI_FEATURE_FILES },
+#ifdef ATOMCAM_EMBEDDED
+    { LV_SYMBOL_REFRESH, "重启", MAIN_UI_FEATURE_REBOOT },
+#endif
 };
 
 #define ITEM_COUNT (sizeof(feature_items) / sizeof(feature_items[0]))

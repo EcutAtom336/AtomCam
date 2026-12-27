@@ -41,7 +41,12 @@
 #define UI_POLL_MS 10
 
 static bk_display_ctlr_handle_t lcd;
-static bool sleep_requested;
+static bool sleep_requested, reboot_requested;
+
+void bsp_system_request_reboot(void)
+{
+    reboot_requested = true;
+}
 
 void bsp_system_request_sleep(void)
 {
@@ -61,11 +66,15 @@ static bool configure_sleep_pins(void)
            bk_gpio_register_lowpower_keep_status(GPIO_14, &low) == BK_OK;
 }
 
-static void enter_sleep(void)
+static void shutdown_device(bool reboot)
 {
-    sleep_requested = false;
+    sleep_requested = reboot_requested = false;
+    if (!reboot && usb_control_connected()) {
+        status_bar_set_title("USB：不休眠");
+        return;
+    }
     atomcam_photo_drain();
-    if (!configure_sleep_pins()) {
+    if (!reboot && !configure_sleep_pins()) {
         status_bar_set_title("休眠失败：GPIO");
         return;
     }
@@ -75,12 +84,16 @@ static void enter_sleep(void)
     }
     if (!usb_control_sleep_close()) {
         atomcam_storage_release();
-        status_bar_set_title("USB 忙，稍后休眠");
+        status_bar_set_title("USB 忙，稍后重试");
         return;
     }
 
     /* No further LVGL or filesystem calls after teardown. Wake is a reset. */
     bsp_camera_deinit();
+    if (reboot) {
+        bk_reboot();
+        for (;;) rtos_delay_milliseconds(1000);
+    }
     if (atomcam_storage_sleep_commit() && bk_display_close(lcd) == AVDK_ERR_OK &&
         bk_display_delete(lcd) == AVDK_ERR_OK) {
         BK_LOGI(TAG, "Deep sleep, wake on shutter GPIO51\r\n");
@@ -324,7 +337,8 @@ static void ui_task(beken_thread_arg_t arg)
 
     for (;;) {
         uint32_t delay = lv_timer_handler();
-        uint32_t key = pending;
+        bool boot_input = pending != 0;
+        uint32_t key = dark ? 0 : pending; /* First press only restores the backlight. */
         pending = 0;
         bool remote = session.mode != USB_LOCAL;
         if (remote && !usb_luns) key = LV_KEY_RIGHT;
@@ -485,9 +499,10 @@ static void ui_task(beken_thread_arg_t arg)
             BK_LOGI(TAG, "LVGL Home started (GPIO keypad)\r\n");
         }
         bool input = atomcam_keypad_poll(dark);
-        home_idle_action_t action = home_idle_update(&idle, lv_tick_get(), main_ui_is_visible(), input);
-        if (sleep_requested || (action == HOME_SLEEP && !atomcam_photo_busy())) {
-            enter_sleep();
+        home_idle_action_t action = screen_idle_update(&idle, lv_tick_get(), main_ui_is_visible(),
+            lv_scr_act() == boot, usb_control_connected(), input || boot_input);
+        if (reboot_requested || sleep_requested || (action == HOME_SLEEP && !atomcam_photo_busy())) {
+            shutdown_device(reboot_requested);
             /* Only a rejected request returns. Show the reason and allow a
              * fresh idle interval instead of retrying on every UI tick. */
             idle.active = false;
