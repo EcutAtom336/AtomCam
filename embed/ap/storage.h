@@ -77,7 +77,7 @@ void atomcam_storage_log_status(void);
 /* Per-operation counters, accessed only under the storage lock. */
 typedef struct {
     uint32_t cmd17, cmd18, read_multi_blocks;
-    uint32_t cmd24, cmd25, single_blocks, multi_blocks;
+    uint32_t cmd24, cmd25, single_blocks, multi_blocks, dma_write_blocks;
     uint32_t acmd23, data_busy_us, stop_busy_us, max_busy_us;
     unsigned waits[6]; /* <100, <500, <1000, <5000, <20000, >=20000 us */
 } atomcam_nand_stats_t;
@@ -94,6 +94,8 @@ bool atomcam_tf_bench_set(uint32_t hz);
 #else
 enum { ATOMCAM_TF_PASSES = 8 };
 #endif
+/* F3 only, under storage lock: allow DMA for direct writes from this buffer. */
+void atomcam_nand_bench_buffer(const void *data, unsigned size);
 void atomcam_nand_stats_reset(void);
 atomcam_nand_stats_t atomcam_nand_stats(void);
 

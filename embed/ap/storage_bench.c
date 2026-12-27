@@ -89,7 +89,7 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         if (cancelled()) goto cleanup;
         UINT n;
         stage = "write";
-        if (drive) {
+        {
             uint32_t prep = now_us();
             for (unsigned offset = 0; offset < block; offset += 4) {
                 seed ^= seed << 13;
@@ -99,15 +99,12 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
             }
             expected = crc_update(expected, data, block);
             prepare_us += now_us() - prep;
-        } else {
-            for (unsigned offset = 0; offset < block; offset += 512) {
-                uint32_t marker = i * block + offset;
-                memcpy(data + offset, &marker, sizeof(marker));
-            }
         }
+        if (!drive) atomcam_nand_bench_buffer(data, block);
         uint32_t t = now_us();
         ret = f_write(&file, data, block, &n);
         latency[i] = now_us() - t;
+        if (!drive) atomcam_nand_bench_buffer(NULL, 0);
         write_us += latency[i];
         if (ret != FR_OK || n != block) goto cleanup;
         if (i + 1 == count || (periodic && ((i + 1) * block) % MIB == 0)) {
@@ -129,25 +126,21 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
             (unsigned)latency[(count * 99 - 1) / 100], (unsigned)latency[count - 1]);
     if (!drive) {
         atomcam_nand_stats_t s = atomcam_nand_stats();
+        BK_LOGI(TAG, "NAND DMA write blocks=%u/%u CRC16=TX-overlap\r\n", (unsigned)s.dma_write_blocks, FILE_BYTES / 512u);
         BK_LOGI(TAG, "CMD24/25=%u/%u multi_blocks=%u busy us data/stop/max=%u/%u/%u\r\n",
                 (unsigned)s.cmd24, (unsigned)s.cmd25, (unsigned)s.multi_blocks,
                 (unsigned)s.data_busy_us, (unsigned)s.stop_busy_us, (unsigned)s.max_busy_us);
     }
-    if (drive) {
-        stage = "close";
-        ret = f_close(&file);
-        if (ret != FR_OK) goto cleanup;
-        opened = false;
-        stage = "reopen/length";
-        ret = f_open(&file, path, FA_READ);
-        if (ret != FR_OK) goto cleanup;
-        opened = true;
-        if (f_size(&file) != FILE_BYTES) goto cleanup;
-    } else {
-        stage = "seek";
-        ret = f_lseek(&file, 0);
-        if (ret != FR_OK) goto cleanup;
-    }
+    stage = "close";
+    ret = f_close(&file);
+    if (ret != FR_OK) goto cleanup;
+    opened = false;
+    stage = "reopen/length";
+    ret = f_open(&file, path, FA_READ);
+    if (ret != FR_OK) goto cleanup;
+    opened = true;
+    if (f_size(&file) != FILE_BYTES) goto cleanup;
+    memset(data, 0, block);
     stage = "read/check";
     atomcam_nand_stats_reset();
     uint32_t read_us = 0;
@@ -158,14 +151,7 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         ret = f_read(&file, data, block, &n);
         read_us += now_us() - t;
         if (ret != FR_OK || n != block) goto cleanup;
-        if (drive) {
-            actual = crc_update(actual, data, block);
-            continue;
-        }
-        for (unsigned offset = 0; offset < block; offset += 512) {
-            uint32_t marker = i * block + offset;
-            if (memcmp(data + offset, &marker, sizeof(marker))) goto cleanup;
-        }
+        actual = crc_update(actual, data, block);
     }
     BK_LOGI(TAG, "read=%u KiB/s\r\n", rate(read_us));
     if (!drive) {
@@ -173,12 +159,10 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         BK_LOGI(TAG, "CMD17/18=%u/%u read_multi_blocks=%u\r\n",
                 (unsigned)s.cmd17, (unsigned)s.cmd18, (unsigned)s.read_multi_blocks);
     }
-    if (drive) {
-        stage = "CRC32";
-        BK_LOGI(TAG, "CRC32 expected=%08x read=%08x %s\r\n", (unsigned)~expected,
-                (unsigned)~actual, expected == actual ? "MATCH" : "MISMATCH");
-        if (expected != actual) goto cleanup;
-    }
+    stage = "CRC32";
+    BK_LOGI(TAG, "CRC32 expected=%08x read=%08x %s\r\n", (unsigned)~expected,
+            (unsigned)~actual, expected == actual ? "MATCH" : "MISMATCH");
+    if (expected != actual) goto cleanup;
     result = BENCH_DONE;
 cleanup:
     if (cancelled()) result = BENCH_CANCELLED;
@@ -289,7 +273,7 @@ static void worker(beken_thread_arg_t arg)
         result = tf_sweep(data, latency);
 #endif
     } else {
-        if (drive) init_crc();
+        init_crc();
         for (unsigned i = 0; i < BENCH_PASSES; ++i) {
             if (cancelled()) { result = BENCH_CANCELLED; break; }
             __atomic_store_n(&status, (int)i + 1, __ATOMIC_RELEASE);

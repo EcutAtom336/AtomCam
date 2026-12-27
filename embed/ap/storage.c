@@ -240,18 +240,34 @@ static bk_err_t nand_spi_init(void)
     return BK_OK;
 }
 
-/* Fixed MOSI source for sector reads and the scope build.
- * The SDK duplex API waits forever on semaphores; poll with a deadline. */
+/* Keep read clocks independent of the previous write payload. The scope
+ * sends longer transfers and needs its original fixed dummy word. */
+#if !defined(ATOMCAM_SPI1_SCOPE) && !defined(ATOMCAM_NAND_READ_DIAG)
+#define NAND_BENCH_TX_DMA 1
+static uint8_t nand_ff[SECTOR_SIZE] __attribute__((aligned(32)));
+#endif
 static dma_id_t nand_tx_dma_init(void)
 {
+#ifdef NAND_BENCH_TX_DMA
+    memset(nand_ff, 0xff, sizeof(nand_ff));
+#if CONFIG_CACHE_ENABLE
+    flush_dcache(nand_ff, sizeof(nand_ff));
+#endif
+#else
     static uint32_t dummy __attribute__((aligned(32))) = 0xffffffffu;
 #if CONFIG_CACHE_ENABLE
     flush_dcache(&dummy, sizeof(dummy));
 #endif
+#endif
     const dma_config_t config = {
         .mode = DMA_WORK_MODE_SINGLE,
         .src = {.dev = DMA_DEV_DTCM, .width = DMA_DATA_WIDTH_32BITS,
+#ifdef NAND_BENCH_TX_DMA
+                .addr_inc_en = DMA_ADDR_INC_ENABLE, .start_addr = (uint32_t)nand_ff,
+                .end_addr = (uint32_t)nand_ff + SECTOR_SIZE},
+#else
                 .addr_inc_en = DMA_ADDR_INC_DISABLE, .start_addr = (uint32_t)&dummy},
+#endif
         .dst = {.dev = DMA_DEV_GSPI1, .width = DMA_DATA_WIDTH_8BITS,
                 .addr_inc_en = DMA_ADDR_INC_DISABLE, .start_addr = SPI_R_DATA(NAND_SPI)},
     };
@@ -606,8 +622,18 @@ _Static_assert(DIAG_TOKEN_BATCH <= NAND_SPI_BURST && NAND_SPI_BURST == 32, "DMA 
 #endif
 
 /* Arm RX before generating clocks; DMA TX completion alone is not wire idle. */
-static bool nand_dma_sector(uint8_t *data, unsigned bytes)
+static bool nand_dma_sector(uint8_t *data, unsigned bytes, uint16_t *write_crc)
 {
+#ifdef NAND_BENCH_TX_DMA
+    const uint8_t *src = write_crc ? nand_slots[1] : nand_ff;
+    if (bytes != SECTOR_SIZE || bk_dma_set_src_addr(nand_tx, (uint32_t)src,
+                                                    (uint32_t)src + bytes) != BK_OK) {
+        nand_spi_fault = true;
+        return false;
+    }
+#else
+    if (write_crc) return false;
+#endif
     spi_ll_clear_tx_fifo(nand_hw);
     spi_ll_clear_rx_fifo(nand_hw);
     spi_ll_clear_tx_finish_int_status(nand_hw);
@@ -626,7 +652,13 @@ static bool nand_dma_sector(uint8_t *data, unsigned bytes)
               bk_dma_start(nand_rx) == BK_OK && bk_dma_start(nand_tx) == BK_OK;
     uint32_t start = rtos_get_time();
     if (ok) spi_ll_enable_tx_rx(nand_hw);
-    if (ok && nand_pipe && nand_pending.data) {
+#ifdef NAND_BENCH_TX_DMA
+    /* Both DMA and CPU only read the frozen TX slot. With NULL carry the
+     * CRC routine never modifies it. Send the trailer only after wire idle. */
+    if (ok && write_crc)
+        *write_crc = nand_diag_finish_sector(nand_slots[1], NULL, nand_crc_table);
+#endif
+    if (ok && !write_crc && nand_pipe && nand_pending.data) {
         /* Previous and current sectors occupy separate cache lines. Even on
          * a bad CRC, finish the in-flight DMA and trailer before CMD12. */
         (void)nand_finish_pending();
@@ -683,7 +715,7 @@ static bool nand_ds_sector(uint8_t cmd, uint8_t *dst)
 {
     uint8_t *slot = nand_slots[nand_pending.data == nand_slots[0]];
     uint8_t trailer[2];
-    if (!nand_dma_sector(slot, SECTOR_SIZE) || !nand_spi_transfer(NULL, trailer, 2)) return false;
+    if (!nand_dma_sector(slot, SECTOR_SIZE, NULL) || !nand_spi_transfer(NULL, trailer, 2)) return false;
     if (nand_crc_errors) return false; /* Previous sector failed during DMA. */
     nand_diag_defer(&nand_pending, slot, NULL);
     nand_pending.wire = (uint16_t)((trailer[0] << 8) | trailer[1]);
@@ -731,7 +763,7 @@ static bool nand_read_block(uint8_t cmd, uint8_t *data, unsigned len)
             if (!diag_raw_read(data + prefix, NAND_SPI_BURST - prefix)) return false;
             prefix = NAND_SPI_BURST;
         }
-        if (!nand_dma_sector(data + prefix, len - prefix)) return false;
+        if (!nand_dma_sector(data + prefix, len - prefix, NULL)) return false;
     } else if (!nand_spi_transfer(NULL, data, len)) return false;
 #else
     if (nand_rx != DMA_ID_MAX && len == SECTOR_SIZE && (cmd == 17 || cmd == 18)) {
@@ -1381,21 +1413,57 @@ static bool nand_program_ready(bool cleanup)
     return ready;
 }
 
+/* Only direct sectors of the F3 write buffer qualify. FatFs metadata and
+ * all other files stay on polling even while the benchmark holds the lock. */
+static const void *nand_bench_base;
+static unsigned nand_bench_size;
+void atomcam_nand_bench_buffer(const void *data, unsigned size)
+{
+    nand_bench_base = data;
+    nand_bench_size = size;
+}
+
 /* Keep CS low through data response and card busy. */
 static bool nand_write_block(uint8_t token, const uint8_t *data, uint8_t *response)
 {
     uint16_t crc = 0;
-    for (unsigned i = 0; i < SECTOR_SIZE; ++i) crc = sd_data_crc(crc, data[i]);
+    bool dma = false;
+#ifdef NAND_BENCH_TX_DMA
+    dma = nand_pipe && !nand_pending.data && nand_bench_base && nand_bench_size >= SECTOR_SIZE &&
+          (uintptr_t)data - (uintptr_t)nand_bench_base <= nand_bench_size - SECTOR_SIZE;
+    if (dma) {
+        /* With storage locked and no read pending, reuse both read slots:
+         * one immutable TX snapshot, one sink to drain the full RX FIFO. */
+        memcpy(nand_slots[1], data, SECTOR_SIZE);
+#if CONFIG_CACHE_ENABLE
+        flush_dcache(nand_slots[1], SECTOR_SIZE);
+#endif
+    } else
+#endif
+    {
+        for (unsigned i = 0; i < SECTOR_SIZE; ++i) crc = sd_data_crc(crc, data[i]);
+    }
     const uint8_t prefix[] = {0xFF, token};
-    const uint8_t trailer[] = {crc >> 8, crc};
     *response = 0xFF;
-    if (!nand_spi_transfer(prefix, NULL, sizeof(prefix)) ||
-        !nand_spi_transfer(data, NULL, SECTOR_SIZE) ||
-        !nand_spi_transfer(trailer, NULL, sizeof(trailer))) return false;
+    if (!nand_spi_transfer(prefix, NULL, sizeof(prefix))) return false;
+#ifdef NAND_BENCH_TX_DMA
+    if (dma) {
+        if (!nand_dma_sector(nand_slots[0], SECTOR_SIZE, &crc)) {
+            nand_stream_unknown = true; /* Never replay a partial CMD24/25. */
+            return false;
+        }
+    } else
+#endif
+    {
+        if (!nand_spi_transfer(data, NULL, SECTOR_SIZE)) return false;
+    }
+    const uint8_t trailer[] = {crc >> 8, crc};
+    if (!nand_spi_transfer(trailer, NULL, sizeof(trailer))) return false;
     for (unsigned i = 0; i < 8 && *response == 0xFF && !nand_spi_fault; ++i) {
         *response = nand_spi_byte(0xFF);
     }
     if (!nand_program_ready(false) || (*response & 0x1Fu) != 0x05u) return false;
+    if (dma) ++nand_stats.dma_write_blocks;
     if (token == SD_MULTI_WRITE_START) ++nand_stats.multi_blocks;
     else ++nand_stats.single_blocks;
     return true;
