@@ -77,6 +77,19 @@ typedef struct {
     uint32_t acmd23, data_busy_us, stop_busy_us, max_busy_us;
     unsigned waits[6]; /* <100, <500, <1000, <5000, <20000, >=20000 us */
 } atomcam_nand_stats_t;
+#if ATOMCAM_TF_EDGE_DIAG
+/* Caller holds the storage lock. Only step down from the mounted clock. */
+enum { ATOMCAM_TF_RATES = 5, ATOMCAM_TF_PASSES = 10 };
+unsigned atomcam_tf_bench_edge(void);
+bool atomcam_tf_bench_select(unsigned edge);
+bool atomcam_tf_bench_probe(uint32_t hz, unsigned edge);
+bool atomcam_tf_bench_mode(bool high);
+bool atomcam_tf_bench_restore(uint32_t hz, bool restore_high, unsigned edge);
+uint32_t atomcam_tf_bench_rate(unsigned index);
+bool atomcam_tf_bench_set(uint32_t hz);
+#else
+enum { ATOMCAM_TF_PASSES = 8 };
+#endif
 void atomcam_nand_stats_reset(void);
 atomcam_nand_stats_t atomcam_nand_stats(void);
 

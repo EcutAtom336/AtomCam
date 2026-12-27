@@ -12,6 +12,29 @@
 #define FILE_BYTES (4u * MIB)
 #define MAX_BLOCK (256u * 1024u)
 
+#if ATOMCAM_TF_EDGE_DIAG
+/* Updated by the AP SDIO write-complete ISR (tf_bench_driver.cmake). */
+volatile unsigned atomcam_tf_wr_counts[8];
+volatile unsigned atomcam_tf_collect;
+volatile unsigned atomcam_tf_tx_timeouts;
+#endif
+
+static uint32_t crc_table[256];
+static void init_crc(void)
+{
+    for (unsigned i = 0; i < 256; ++i) {
+        uint32_t c = i;
+        for (unsigned b = 0; b < 8; ++b) c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0);
+        crc_table[i] = c;
+    }
+}
+
+static uint32_t crc_update(uint32_t crc, const uint8_t *data, unsigned len)
+{
+    while (len--) crc = (crc >> 8) ^ crc_table[(crc ^ *data++) & 255u];
+    return crc;
+}
+
 static int status;
 static bool cancel;
 
@@ -36,12 +59,16 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
 {
     static const unsigned sizes[] = {4, 16, 32, 64, 128, 256, 128, 128};
     _Static_assert(sizeof(sizes) / sizeof(sizes[0]) == BENCH_PASSES, "pass count");
-    const unsigned block = sizes[pass] * 1024u, count = FILE_BYTES / block;
-    const bool periodic = pass == 6, expand = pass == 7;
+    const bool sweep = ATOMCAM_TF_EDGE_DIAG && drive;
+    const unsigned block = (sweep ? 128u : sizes[pass]) * 1024u, count = FILE_BYTES / block;
+    const bool periodic = !sweep && pass == 6, expand = !sweep && pass == 7;
+    bool opened = true;
+    uint32_t expected = UINT32_MAX, actual = UINT32_MAX, seed = now_us() | 1u;
+    uint32_t prepare_us = 0;
     const char *path = drive ? "1:/ACBENCH.TMP" : "0:/ACBENCH.TMP";
     FIL file;
     BK_LOGI(TAG, "%s pass=%u block=%u KiB sync=%s alloc=%s\r\n", path, pass + 1,
-            sizes[pass], periodic ? "1MiB" : "end", expand ? "contiguous" : "grow");
+            block / 1024u, periodic ? "1MiB" : "end", expand ? "contiguous" : "grow");
     FRESULT ret = f_open(&file, path, FA_CREATE_NEW | FA_WRITE | FA_READ);
     if (ret != FR_OK) {
         BK_LOGE(TAG, "create %s failed FR=%d (existing files preserved)\r\n", path, ret);
@@ -62,9 +89,21 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         if (cancelled()) goto cleanup;
         UINT n;
         stage = "write";
-        for (unsigned offset = 0; offset < block; offset += 512) {
-            uint32_t marker = i * block + offset;
-            memcpy(data + offset, &marker, sizeof(marker));
+        if (drive) {
+            uint32_t prep = now_us();
+            for (unsigned offset = 0; offset < block; offset += 4) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                memcpy(data + offset, &seed, sizeof(seed));
+            }
+            expected = crc_update(expected, data, block);
+            prepare_us += now_us() - prep;
+        } else {
+            for (unsigned offset = 0; offset < block; offset += 512) {
+                uint32_t marker = i * block + offset;
+                memcpy(data + offset, &marker, sizeof(marker));
+            }
         }
         uint32_t t = now_us();
         ret = f_write(&file, data, block, &n);
@@ -81,7 +120,7 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
             if (dt > max_sync) max_sync = dt;
         }
     }
-    uint32_t elapsed = now_us() - start;
+    uint32_t elapsed = now_us() - start - prepare_us;
     qsort(latency, count, sizeof(*latency), compare_us);
     BK_LOGI(TAG, "write=%u KiB/s incl sync; raw=%u KiB/s; alloc=%u sync_total/max=%u/%u us\r\n",
             rate(elapsed), rate(write_us), (unsigned)alloc_us, (unsigned)sync_us, (unsigned)max_sync);
@@ -94,9 +133,21 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
                 (unsigned)s.cmd24, (unsigned)s.cmd25, (unsigned)s.multi_blocks,
                 (unsigned)s.data_busy_us, (unsigned)s.stop_busy_us, (unsigned)s.max_busy_us);
     }
-    stage = "seek";
-    ret = f_lseek(&file, 0);
-    if (ret != FR_OK) goto cleanup;
+    if (drive) {
+        stage = "close";
+        ret = f_close(&file);
+        if (ret != FR_OK) goto cleanup;
+        opened = false;
+        stage = "reopen/length";
+        ret = f_open(&file, path, FA_READ);
+        if (ret != FR_OK) goto cleanup;
+        opened = true;
+        if (f_size(&file) != FILE_BYTES) goto cleanup;
+    } else {
+        stage = "seek";
+        ret = f_lseek(&file, 0);
+        if (ret != FR_OK) goto cleanup;
+    }
     stage = "read/check";
     atomcam_nand_stats_reset();
     uint32_t read_us = 0;
@@ -107,6 +158,10 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         ret = f_read(&file, data, block, &n);
         read_us += now_us() - t;
         if (ret != FR_OK || n != block) goto cleanup;
+        if (drive) {
+            actual = crc_update(actual, data, block);
+            continue;
+        }
         for (unsigned offset = 0; offset < block; offset += 512) {
             uint32_t marker = i * block + offset;
             if (memcmp(data + offset, &marker, sizeof(marker))) goto cleanup;
@@ -118,11 +173,17 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
         BK_LOGI(TAG, "CMD17/18=%u/%u read_multi_blocks=%u\r\n",
                 (unsigned)s.cmd17, (unsigned)s.cmd18, (unsigned)s.read_multi_blocks);
     }
+    if (drive) {
+        stage = "CRC32";
+        BK_LOGI(TAG, "CRC32 expected=%08x read=%08x %s\r\n", (unsigned)~expected,
+                (unsigned)~actual, expected == actual ? "MATCH" : "MISMATCH");
+        if (expected != actual) goto cleanup;
+    }
     result = BENCH_DONE;
 cleanup:
     if (cancelled()) result = BENCH_CANCELLED;
     if (result == BENCH_FAILED) BK_LOGE(TAG, "%s failed/short transfer FR=%d\r\n", stage, ret);
-    FRESULT closed = f_close(&file);
+    FRESULT closed = opened ? f_close(&file) : FR_OK;
     if (atomcam_storage_volume(drive, NULL) != ATOMCAM_VOLUME_MOUNTED ||
         f_unlink(path) != FR_OK || closed != FR_OK) {
         BK_LOGE(TAG, "cleanup error; check %s\r\n", path);
@@ -130,6 +191,80 @@ cleanup:
     }
     return result;
 }
+
+#if ATOMCAM_TF_EDGE_DIAG
+static int tf_sweep(uint8_t *data, uint32_t *latency)
+{
+    uint32_t original = 0;
+    for (unsigned j = 0; !original && j < ATOMCAM_TF_RATES; ++j)
+        original = atomcam_tf_bench_rate(j);
+    if (!original) return BENCH_FAILED;
+    const unsigned original_edge = atomcam_tf_bench_edge();
+    int result = BENCH_FAILED;
+    bool restore_high = false, incomplete = false;
+    init_crc();
+    for (unsigned i = 0; i < ATOMCAM_TF_PASSES; ++i) {
+        /* Paired edges at mounted HS rate, HS 20/13, then DS 20/13. */
+        unsigned pair = i / 2u, edge = i % 2u;
+        bool high = pair < 3;
+        uint32_t hz = pair == 0 ? original : (pair % 2u ? 20000000u : 13000000u);
+        if (hz > original) continue;
+        if (high && original <= 25000000u) continue;
+        if (cancelled()) { result = BENCH_CANCELLED; break; }
+        if (!high && original > 25000000u && !restore_high) {
+            /* Even an interrupted CMD6 may change mode. Never restore a fast
+             * clock before a confirmed switch back to High Speed. */
+            restore_high = true;
+            if (!atomcam_tf_bench_mode(false)) {
+                BK_LOGE(TAG, "TF CMD6 Default Speed failed; no DS comparison\r\n");
+                result = BENCH_FAILED;
+                break;
+            }
+        }
+        const char *mode = high ? "HS" : "DS";
+        unsigned baseline = high ? 1u : 0u;
+        __atomic_store_n(&status, (int)i + 1, __ATOMIC_RELEASE);
+        BK_LOGI(TAG, "TF sweep %s %u Hz samp_sel=%u\r\n", mode, (unsigned)hz, edge);
+        if (!atomcam_tf_bench_probe(hz, edge)) {
+            BK_LOGW(TAG, "TF edge probe failed; skipping write\r\n");
+            incomplete = true;
+            if (!atomcam_tf_bench_select(baseline) ||
+                !atomcam_tf_bench_probe(13000000u, baseline)) {
+                result = BENCH_FAILED;
+                break;
+            }
+            continue;
+        }
+        __atomic_store_n(&atomcam_tf_tx_timeouts, 0, __ATOMIC_RELAXED);
+        for (unsigned j = 0; j < 8; ++j)
+            __atomic_store_n(&atomcam_tf_wr_counts[j], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&atomcam_tf_collect, 1, __ATOMIC_RELEASE);
+        result = run_pass(1, i, data, latency);
+        bool synced = atomcam_tf_bench_set(hz);
+        __atomic_store_n(&atomcam_tf_collect, 0, __ATOMIC_RELEASE);
+        unsigned timeouts = __atomic_load_n(&atomcam_tf_tx_timeouts, __ATOMIC_RELAXED);
+        unsigned observed = atomcam_tf_bench_edge();
+        bool restored = atomcam_tf_bench_select(baseline);
+        unsigned counts[8], total = 0;
+        for (unsigned j = 0; j < 8; ++j) {
+            counts[j] = __atomic_load_n(&atomcam_tf_wr_counts[j], __ATOMIC_RELAXED);
+            total += counts[j];
+        }
+        BK_LOGI(TAG, "TF %s %u Hz samp_sel=%u WR_STATUS total=%u 0x2=%u 0x5=%u other=%u tx_timeout=%u sync=%d\r\n",
+                mode, (unsigned)hz, observed, total, counts[2], counts[5],
+                total - counts[2] - counts[5], timeouts, synced);
+        if (!synced || !restored || observed != edge || (!total && result == BENCH_DONE))
+            result = BENCH_FAILED;
+        if (result != BENCH_DONE) break;
+    }
+    if (!atomcam_tf_bench_restore(original, restore_high, original_edge)) {
+        BK_LOGE(TAG, "TF edge/mode/clock restore failed; check card\r\n");
+        return BENCH_FAILED;
+    }
+    return incomplete && result == BENCH_DONE ? BENCH_FAILED : result;
+}
+
+#endif /* ATOMCAM_TF_EDGE_DIAG */
 
 static void worker(beken_thread_arg_t arg)
 {
@@ -149,7 +284,12 @@ static void worker(beken_thread_arg_t arg)
         f_getfree(drive ? "1:" : "0:", &clusters, &fs) != FR_OK ||
         (uint64_t)clusters * fs->csize * 512u < FILE_BYTES + MIB) {
         BK_LOGE(TAG, "%u: not mounted or less than 5 MiB free\r\n", drive);
+#if ATOMCAM_TF_EDGE_DIAG
+    } else if (drive) {
+        result = tf_sweep(data, latency);
+#endif
     } else {
+        if (drive) init_crc();
         for (unsigned i = 0; i < BENCH_PASSES; ++i) {
             if (cancelled()) { result = BENCH_CANCELLED; break; }
             __atomic_store_n(&status, (int)i + 1, __ATOMIC_RELEASE);

@@ -50,10 +50,9 @@
 #define ATOMCAM_NAND_ACMD23 1 /* Set to 0 for comparison on the same board. */
 #endif
 #define SD_WRITE_TIMEOUT_MS 500u
-/* 40 MHz passed the read probe but produced repeated non-accepted write
- * status in the SDK on this board. Keep that path for bench testing only. */
+/* Set the cap to 20 to skip High Speed negotiation and probing. */
 #ifndef ATOMCAM_TF_MAX_MHZ
-#define ATOMCAM_TF_MAX_MHZ 20u
+#define ATOMCAM_TF_MAX_MHZ 40u
 #endif
 #define TF_BOOT_SAMPLE_MS   20u
 #define TF_DEBOUNCE_MS      50u
@@ -691,17 +690,34 @@ static bool tf_switch_status(uint32_t argument, uint8_t status[64])
     return ok;
 }
 
-static bool tf_try_high_speed(void)
+/* BK7258: falling-edge sampling misreads HS write responses as 0x5.
+ * Select by negotiated card mode, not by instantaneous host frequency. */
+static unsigned tf_sample_edge(void)
+{
+    sdio_hw_t *hw = (sdio_hw_t *)SDIO_LL_REG_BASE(0);
+    return hw->sd_fifo_threshold.samp_sel;
+}
+
+static bool tf_select_edge(unsigned edge)
+{
+    sdio_hw_t *hw = (sdio_hw_t *)SDIO_LL_REG_BASE(0);
+    if (tf_sample_edge() != edge) hw->sd_fifo_threshold.samp_sel = edge;
+    return tf_sample_edge() == edge;
+}
+
+static bool tf_switch_speed(bool high)
 {
     uint8_t status[64];
-    /* Function group 1 = High Speed (1); leave all other groups unchanged. */
-    if (!tf_present() || !tf_switch_status(0x00FFFFF1u, status) ||
-        !(status[13] & 2u) || (status[17] == 1u && (status[29] & 2u))) return false;
-    if (!tf_present() || !tf_switch_status(0x80FFFFF1u, status) ||
-        (status[16] & 0x0Fu) != 1u) return false;
+    /* CMD6 group 1: Default Speed (0) or High Speed (1). */
+    unsigned function = high ? 1u : 0u;
+    unsigned mask = 1u << function;
+    if (!tf_present() || !tf_switch_status(0x00FFFFF0u | function, status) ||
+        !(status[13] & mask) || (status[17] == 1u && (status[29] & mask))) return false;
+    if (!tf_present() || !tf_switch_status(0x80FFFFF0u | function, status) ||
+        (status[16] & 0x0Fu) != function) return false;
     /* Supply at least eight clocks at the old rate after the switch status. */
     rtos_delay_milliseconds(1);
-    return tf_present();
+    return tf_present() && tf_select_edge(high ? 1u : 0u);
 }
 
 static bool tf_read_probe_sector(uint8_t data[SECTOR_SIZE])
@@ -726,13 +742,23 @@ static bool tf_probe_clock(sdio_host_clock_freq_t clock)
 static bk_err_t tf_bus_init(void)
 {
     bk_err_t ret = bk_sd_card_init();
-    if (ret == BK_OK) storage_set_drive(GPIO_14, GPIO_19);
-    return ret;
+    if (ret != BK_OK) return ret;
+    storage_set_drive(GPIO_14, GPIO_19);
+    if (tf_select_edge(0)) return BK_OK;
+    (void)bk_sd_card_deinit();
+    return BK_FAIL;
+}
+
+static bk_err_t tf_bus_deinit(void)
+{
+    /* Leave the powered host ready for the next CMD0/Default Speed init. */
+    (void)tf_select_edge(0);
+    return bk_sd_card_deinit();
 }
 
 static bool tf_reinit(uint32_t sectors)
 {
-    if (bk_sd_card_deinit() != BK_OK || !tf_present()) return false;
+    if (tf_bus_deinit() != BK_OK || !tf_present()) return false;
     if (tf_bus_init() != BK_OK) return false;
     if (!tf_present() || bk_sd_card_get_card_size() != sectors) {
         (void)bk_sd_card_deinit();
@@ -740,6 +766,74 @@ static bool tf_reinit(uint32_t sectors)
     }
     return true;
 }
+
+static const struct {
+    sdio_host_clock_freq_t clock;
+    uint32_t hz;
+} rates[] = {
+    {SDIO_HOST_CLK_40M, 40000000u},
+    {SDIO_HOST_CLK_32M, 32000000u},
+    {SDIO_HOST_CLK_27M, 320000000u / 12u},
+    {SDIO_HOST_CLK_20M, 20000000u},
+    {SDIO_HOST_CLK_13M, 13000000u},
+};
+
+#if ATOMCAM_TF_EDGE_DIAG
+_Static_assert(sizeof(rates) / sizeof(rates[0]) == ATOMCAM_TF_RATES, "TF rate count");
+uint32_t atomcam_tf_bench_rate(unsigned index)
+{
+    if (index >= ATOMCAM_TF_RATES || rates[index].hz > data_clock_hz[DISK_TF]) return 0;
+    return rates[index].hz;
+}
+
+bool atomcam_tf_bench_set(uint32_t hz)
+{
+    /* Keep the negotiated card mode and mounted volume; only change host CLK. */
+    for (unsigned i = 0; i < ATOMCAM_TF_RATES; ++i) {
+        if (hz && atomcam_tf_bench_rate(i) == hz)
+            return disk_ioctl(DISK_TF, CTRL_SYNC, NULL) == RES_OK &&
+                   bk_sd_card_set_clock(rates[i].clock) == BK_OK;
+    }
+    return false;
+}
+
+unsigned atomcam_tf_bench_edge(void) { return tf_sample_edge(); }
+bool atomcam_tf_bench_select(unsigned edge) { return tf_select_edge(edge); }
+
+bool atomcam_tf_bench_probe(uint32_t hz, unsigned edge)
+{
+    /* Refresh the reference at the original edge: FatFs may have updated
+     * sector zero, and NAND initialization also uses these buffers. */
+    if (!atomcam_tf_bench_set(13000000u) || !tf_read_probe_sector(probe_reference) ||
+        !atomcam_tf_bench_set(hz) || !atomcam_tf_bench_select(edge)) return false;
+    for (unsigned i = 0; i < STORAGE_PROBE_READS; ++i) {
+        if (!tf_read_probe_sector(probe_readback) ||
+            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) return false;
+    }
+    return atomcam_tf_bench_edge() == edge && disk_status(DISK_TF) == 0;
+}
+
+bool atomcam_tf_bench_mode(bool high)
+{
+    /* Only switch with a closed test file, idle card and safe host clock. */
+    if (!atomcam_tf_bench_set(13000000u) || !tf_switch_speed(high)) return false;
+    sdio_hw_t *hw = (sdio_hw_t *)SDIO_LL_REG_BASE(0);
+    BK_LOGI(TAG, "TF CMD6 confirmed %s at 13 MHz, samp_sel=%u\r\n",
+            high ? "HS" : "DS", (unsigned)hw->sd_fifo_threshold.samp_sel);
+    return true;
+}
+
+bool atomcam_tf_bench_restore(uint32_t hz, bool restore_high, unsigned edge)
+{
+    if (tf_select_edge(restore_high ? 0u : edge) && (!restore_high || atomcam_tf_bench_mode(true)) &&
+        atomcam_tf_bench_set(hz) && atomcam_tf_bench_edge() == edge) return true;
+    /* Do not expose a volume whose mode or clock is uncertain. */
+    tf_removed = true;
+    if (tf_wake) (void)rtos_set_semaphore(&tf_wake);
+    return false;
+}
+
+#endif /* ATOMCAM_TF_EDGE_DIAG */
 
 static uint32_t init_tf_card(void)
 {
@@ -754,33 +848,37 @@ static uint32_t init_tf_card(void)
     uint32_t sectors = bk_sd_card_get_card_size();
     if (!sectors || !tf_read_probe_sector(probe_reference)) goto fail;
 
-    unsigned mhz = 13;
-    if (ATOMCAM_TF_MAX_MHZ >= 40u) {
-        if (tf_try_high_speed() && tf_probe_clock(SDIO_HOST_CLK_40M)) {
-            mhz = 40;
-        } else {
-            BK_LOGW(TAG, "TF High Speed/40 MHz not verified; returning to default speed\r\n");
-            /* CMD0 clears any interrupted transfer and restores default speed. */
-            if (!tf_reinit(sectors)) return 0;
+    bool high_speed_available = true;
+    for (unsigned i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+        uint32_t hz = rates[i].hz;
+        if (hz > 13000000u && hz > ATOMCAM_TF_MAX_MHZ * 1000000u) continue;
+        bool high = hz > 25000000u;
+        if (high) {
+            if (!high_speed_available) continue;
+            if (!tf_switch_speed(true)) {
+                BK_LOGW(TAG, "TF CMD6 failed; skipping High Speed rates\r\n");
+                high_speed_available = false;
+                if (!tf_reinit(sectors)) return 0;
+                continue;
+            }
         }
-    }
-    if (mhz == 13 && ATOMCAM_TF_MAX_MHZ >= 20u) {
-        if (tf_probe_clock(SDIO_HOST_CLK_20M)) {
-            mhz = 20;
-        } else {
-            BK_LOGW(TAG, "TF 20 MHz read test failed; trying 13 MHz\r\n");
-            if (!tf_reinit(sectors)) return 0;
+        BK_LOGI(TAG, "TF probing %lu Hz\r\n", (unsigned long)hz);
+        if (tf_probe_clock(rates[i].clock) && tf_sample_edge() == (unsigned)high) {
+            data_clock_hz[DISK_TF] = hz;
+            BK_LOGI(TAG, "TF card detected (SDIO 4-bit, %s, %lu Hz, samp_sel=%u, %lu sectors, %lu MiB)\r\n",
+                    high ? "HS" : "DS", (unsigned long)hz, tf_sample_edge(),
+                    (unsigned long)sectors, (unsigned long)(sectors / 2048u));
+            return sectors;
         }
+        BK_LOGW(TAG, "TF %lu Hz read test failed\r\n", (unsigned long)hz);
+        if (hz == 13000000u) break;
+        /* CMD0 restores default speed; renegotiate CMD6 for the next fast rate. */
+        if (!tf_reinit(sectors)) return 0;
     }
-    if (mhz == 13 && !tf_probe_clock(SDIO_HOST_CLK_13M)) goto fail;
-    data_clock_hz[DISK_TF] = mhz * 1000000u;
-    BK_LOGI(TAG, "TF card detected (SDIO 4-bit, %lu sectors, %lu MiB, %u MHz)\r\n",
-            (unsigned long)sectors, (unsigned long)(sectors / 2048u), mhz);
-    return sectors;
 
 fail:
     BK_LOGW(TAG, "TF card capacity or SDIO read test failed\r\n");
-    (void)bk_sd_card_deinit();
+    (void)tf_bus_deinit();
     return 0;
 }
 
@@ -987,7 +1085,7 @@ static bool tf_stop(void)
     data_clock_hz[DISK_TF] = 0;
     if (!sector_counts[DISK_TF]) return true;
     sector_counts[DISK_TF] = 0;
-    bk_err_t err = bk_sd_card_deinit();
+    bk_err_t err = tf_bus_deinit();
     if (err != BK_OK) BK_LOGW(TAG, "TF SDIO deinit failed: %d\r\n", (int)err);
     return err == BK_OK;
 }

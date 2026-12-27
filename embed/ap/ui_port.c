@@ -334,7 +334,7 @@ static void ui_task(beken_thread_arg_t arg)
             if (current != bench_pass) {
                 if (current > 0) {
                     lv_label_set_text_fmt(usb_hint, "%s 读写测试 %d/%d", bench_drive ? "TF" : "NAND",
-                                          current, BENCH_PASSES);
+                                          current, bench_drive ? ATOMCAM_TF_PASSES : BENCH_PASSES);
                     bench_pass = current;
                 } else {
                     lv_label_set_text(usb_hint, BOOT_TOOLS);
@@ -351,7 +351,7 @@ static void ui_task(beken_thread_arg_t arg)
                 lv_label_set_text(prompt, "按快门进入主页");
             } else if (key == ATOMCAM_LV_KEY_SHUTTER) {
                 storage_bench_start((unsigned)bench_drive);
-                bench_pass = BENCH_PASSES + 1; /* Force first status refresh, even on start failure. */
+                bench_pass = (bench_drive ? ATOMCAM_TF_PASSES : BENCH_PASSES) + 1; /* Force first status refresh, even on start failure. */
                 lv_label_set_text(usb_hint, "正在启动读写测试...");
                 lv_label_set_text(prompt, "F2: 停止，请勿拔卡");
             }
@@ -363,7 +363,8 @@ static void ui_task(beken_thread_arg_t arg)
             lv_label_set_text(prompt, ok ? "Font OK - UART / 快门进入主页" : "Font incomplete - UART / 快门进入主页");
         } else if (!usb_luns && app_ready && (key == LV_KEY_UP || key == LV_KEY_DOWN)) {
             bench_drive = key == LV_KEY_DOWN;
-            lv_label_set_text(usb_hint, bench_drive ? "向 TF 卡写入 32 MiB？" : "向 SD NAND 写入 32 MiB？");
+            lv_label_set_text_fmt(usb_hint, "向 %s 写入 %d MiB？", bench_drive ? "TF 卡" : "SD NAND",
+                                  4 * (bench_drive ? ATOMCAM_TF_PASSES : BENCH_PASSES));
             lv_label_set_text(prompt, "快门: 开始   F2: 取消");
         } else if (usb_luns && (key == LV_KEY_LEFT || ejected)) {
             if (atomcam_usb_stop()) {

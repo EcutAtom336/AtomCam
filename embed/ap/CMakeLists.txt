@@ -33,6 +33,12 @@ armino_component_register(
     PRIV_REQUIRES "${priv_req}"
 )
 
+option(ATOMCAM_TF_EDGE_DIAG "Replace F4 benchmark with TF sampling-edge diagnostics" OFF)
+if(ATOMCAM_TF_EDGE_DIAG)
+    include("${CMAKE_CURRENT_LIST_DIR}/tf_bench_driver.cmake")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ATOMCAM_TF_EDGE_DIAG=$<BOOL:${ATOMCAM_TF_EDGE_DIAG}>)
+
 set(build_id_header "${CMAKE_CURRENT_BINARY_DIR}/atomcam_build_id.h")
 add_custom_target(atomcam_build_id
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${build_id_header}" -P "${CMAKE_CURRENT_LIST_DIR}/build_id.cmake"
