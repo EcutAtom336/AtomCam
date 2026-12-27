@@ -6,7 +6,9 @@
 #include "atomcam_ffconf.h"
 #include "ff.h"
 
-void atomcam_spi1_scope(void); /* Diagnostic image only. */
+/* Standalone diagnostics; no UI or mounted volumes. */
+void atomcam_spi1_scope(void);
+void atomcam_nand_read_diag(void);
 
 #define ATOMCAM_STORAGE_INTERNAL "0:"
 #define ATOMCAM_STORAGE_EXTERNAL "1:"

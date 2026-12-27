@@ -20,8 +20,10 @@
 #include "spi_ll.h"
 #include "sys_hal.h"
 #include "sys_driver.h"
-#ifdef ATOMCAM_SPI1_SCOPE
+#if defined(ATOMCAM_SPI1_SCOPE) || defined(ATOMCAM_NAND_READ_DIAG)
 #include "sys_ll.h"
+#endif
+#ifdef ATOMCAM_SPI1_SCOPE
 #include <driver/dma.h>
 #endif
 
@@ -76,6 +78,12 @@ static bool nand_stream_unknown; /* CMD18 or CMD25 may still be active. */
 static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
 static bool nand_spi_initialized;
 static bool nand_spi_fault;
+#ifdef ATOMCAM_NAND_READ_DIAG
+#include "nand_diag_frame.h"
+static unsigned diag_crc_errors, diag_timeouts, diag_r1_count;
+static uint8_t diag_r1_bytes[8], diag_previous;
+static bool diag_early, diag_align_rx;
+#endif
 static atomcam_nand_stats_t nand_stats;
 
 void atomcam_nand_stats_reset(void) { nand_stats = (atomcam_nand_stats_t){0}; }
@@ -119,6 +127,9 @@ static bool nand_spi_timeout(unsigned received, unsigned chunk, unsigned remaini
     spi_ll_disable_tx(nand_hw);
     spi_ll_disable_rx(nand_hw);
     nand_spi_fault = true;
+#ifdef ATOMCAM_NAND_READ_DIAG
+    ++diag_timeouts;
+#endif
     BK_LOGW(TAG, "SPI1 timeout %s rx=%u/%u remaining=%u status=0x%08lx elapsed=%u ms\r\n",
             received < chunk ? "RX" : "TX-finish", received, chunk, remaining,
             (unsigned long)status, (unsigned)(rtos_get_time() - start));
@@ -150,6 +161,9 @@ static bool nand_spi_transfer(const uint8_t *tx, uint8_t *rx, unsigned count)
                     return nand_spi_timeout(received, chunk, count, start);
             }
             uint8_t byte = (uint8_t)spi_ll_read_byte(nand_hw);
+#ifdef ATOMCAM_NAND_READ_DIAG
+            if (diag_align_rx && rx) byte = nand_diag_realign(&diag_previous, byte);
+#endif
             if (rx) *rx++ = byte;
         }
         while (!spi_ll_is_tx_finish_int_triggered(nand_hw, spi_ll_get_interrupt_status(nand_hw))) {
@@ -280,6 +294,9 @@ static bool scope_dma_burst(dma_id_t id)
     return bk_dma_stop(id) == BK_OK && ok;
 }
 
+#endif
+
+#if defined(ATOMCAM_SPI1_SCOPE) || defined(ATOMCAM_NAND_READ_DIAG)
 /* Mirror the BK7258 SPI HAL trigger sequence, but keep SPI1 on XTAL while
  * the shared PLL changes. A readback is NOT a measurement of PLL lock. */
 static void scope_apll(uint32_t cal, uint32_t config)
@@ -292,6 +309,9 @@ static void scope_apll(uint32_t cal, uint32_t config)
     rtos_delay_milliseconds(10);
 }
 
+#endif
+
+#ifdef ATOMCAM_SPI1_SCOPE
 void atomcam_spi1_scope(void)
 {
     /* DIV=1: experimental extrapolation from SDK I2S presets, APLL=2*SCK.
@@ -442,15 +462,31 @@ static uint8_t nand_spi_cmd(uint8_t cmd, uint32_t arg)
     frame[5] = sd_cmd_crc(frame, 5);
     /* CMD12 interrupts CMD18 with CS still low. Do not poll for idle:
      * the card may already be transmitting the next block. */
+#ifdef ATOMCAM_NAND_READ_DIAG
+    diag_align_rx = false;
+    if (cmd == 0 || cmd == 17) {
+        diag_r1_count = 0;
+        memset(diag_r1_bytes, 0xff, sizeof(diag_r1_bytes));
+    }
+#endif
     if (cmd != 12) {
         nand_spi_fault = false;
         bk_gpio_set_output_low(NAND_CS);
         if (!nand_spi_wait_ready(false)) return 0xFF;
     }
     if (!nand_spi_transfer(frame, NULL, sizeof(frame))) return 0xFF;
+#ifdef ATOMCAM_NAND_READ_DIAG
+    /* Include CMD12's stuff byte. Keep carry through token, payload, CRC
+     * and successive CMD18 blocks. Never modify MOSI or the ready poll. */
+    diag_previous = 0xff;
+    diag_align_rx = diag_early;
+#endif
     if (cmd == 12) (void)nand_spi_byte(0xFF); /* SPI stuff byte before R1b */
     for (unsigned i = 0; i < 8; ++i) {
         uint8_t r1 = nand_spi_byte(0xFF);
+#ifdef ATOMCAM_NAND_READ_DIAG
+        if (cmd == 0 || cmd == 17) diag_r1_bytes[diag_r1_count++] = diag_align_rx ? diag_previous : r1;
+#endif
         if (!(r1 & 0x80u)) return r1;
     }
     return 0xFF;
@@ -458,6 +494,9 @@ static uint8_t nand_spi_cmd(uint8_t cmd, uint32_t arg)
 
 static void nand_spi_end(void)
 {
+#ifdef ATOMCAM_NAND_READ_DIAG
+    diag_align_rx = false;
+#endif
     bk_gpio_set_output_high(NAND_CS);
     (void)nand_spi_byte(0xFF);
 }
@@ -488,6 +527,9 @@ static bool nand_read_block(uint8_t cmd, uint8_t *data, unsigned len)
     for (unsigned i = 0; i < len; ++i) crc = sd_data_crc(crc, data[i]);
     uint16_t wire_crc = (uint16_t)((trailer[0] << 8) | trailer[1]);
     if (crc != wire_crc) {
+#ifdef ATOMCAM_NAND_READ_DIAG
+        ++diag_crc_errors;
+#endif
         BK_LOGW(TAG, "onboard SD NAND CMD%u data CRC mismatch\r\n", (unsigned)cmd);
         return false;
     }
@@ -501,6 +543,13 @@ static bool nand_read_data(uint8_t cmd, uint32_t arg, uint8_t *data, unsigned le
     bool ok = r1 == 0 && nand_read_block(cmd, data, len);
     nand_spi_end();
     if (r1) BK_LOGW(TAG, "SD NAND CMD%u R1=0x%02x\r\n", (unsigned)cmd, (unsigned)r1);
+#ifdef ATOMCAM_NAND_READ_DIAG
+    if (cmd == 17 && (!ok || nand_spi_fault)) {
+        const uint8_t *p = diag_r1_bytes;
+        BK_LOGW(TAG, "NAND-RO CMD17 arg=0x%08lx R1 poll (FF padded): %02x %02x %02x %02x %02x %02x %02x %02x\r\n",
+                (unsigned long)arg, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    }
+#endif
     return ok && !nand_spi_fault;
 }
 
@@ -539,9 +588,31 @@ static uint32_t init_onboard_nand(bool conservative)
 
     uint8_t r1;
     unsigned cmd = 0;
+#ifdef ATOMCAM_NAND_READ_DIAG
+    diag_early = false; /* Re-probe from raw bytes on every initialization. */
+#endif
     for (unsigned i = 0; ; ++i) {
         r1 = nand_spi_cmd(0, 0);
         nand_spi_end();
+#ifdef ATOMCAM_NAND_READ_DIAG
+        BK_LOGI(TAG, "NAND-RO CMD0 try=%u R1=0x%02x SPI_fault=%u CS=%u SRC=%u DIV=%u\r\n",
+                i + 1, (unsigned)r1, (unsigned)nand_spi_fault, (unsigned)bk_gpio_get_output(NAND_CS),
+                (unsigned)sys_ll_get_cpu_26m_wdt_clk_div_clksel_spi1(), (unsigned)nand_hw->ctrl.clk_rate);
+        if (diag_r1_count >= 2)
+            BK_LOGI(TAG, "NAND-RO CMD0 raw tail=%02x %02x\r\n",
+                    diag_r1_bytes[diag_r1_count - 2], diag_r1_bytes[diag_r1_count - 1]);
+        if (nand_spi_fault) goto command_failed;
+        bool signature = nand_diag_early_idle(diag_r1_bytes, diag_r1_count);
+        if (diag_early) {
+            /* A second CMD0 must independently produce the same raw frame
+             * and decode as IDLE. Never reinterpret an ordinary FF 03. */
+            if (!signature || r1 != SD_R1_IDLE) goto command_failed;
+            BK_LOGI(TAG, "NAND-RO CMD0 repeated FE 03, corrected IDLE; verifying CMD8\r\n");
+        } else if (signature && r1 == 0x03) {
+            diag_early = true;
+            BK_LOGI(TAG, "NAND-RO CMD0 FE 03 candidate; retry with 1 bit RX correction\r\n");
+        }
+#endif
         if (r1 == SD_R1_IDLE) break;
         if (i == 4) goto command_failed;
         rtos_delay_milliseconds(10);
@@ -552,6 +623,12 @@ static uint32_t init_onboard_nand(bool conservative)
     bool v2 = r1 == SD_R1_IDLE;
     uint32_t r7 = v2 ? nand_spi_read_u32() : 0;
     nand_spi_end();
+#ifdef ATOMCAM_NAND_READ_DIAG
+    BK_LOGI(TAG, "NAND-RO CMD8 RX correction=%u R1=%02x R7=%08lx\r\n",
+            (unsigned)diag_early, (unsigned)r1, (unsigned long)r7);
+    if (nand_spi_fault || (diag_early && (!v2 || (r7 & 0xfffu) != SD_IF_COND)))
+        goto command_failed;
+#endif
     if (!v2 && r1 != (SD_R1_IDLE | SD_R1_ILLEGAL)) goto command_failed;
     if (v2 && (r7 & 0xFFFu) != SD_IF_COND) {
         BK_LOGW(TAG, "onboard SD NAND CMD8 voltage/echo mismatch (R7=0x%08lx)\r\n", (unsigned long)r7);
@@ -667,11 +744,13 @@ static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
     nand_stats.read_multi_blocks += done;
     /* A missing R1 may also mean the card entered streaming mode. Always
      * try to stop, even after CRC/token failure or a cooperative deadline. */
-    bool stopped = !nand_spi_fault && nand_spi_cmd(12, 0) == 0 && nand_spi_wait_ready(true);
+    uint8_t stop_r1 = nand_spi_fault ? 0xff : nand_spi_cmd(12, 0);
+    bool stopped = stop_r1 == 0 && nand_spi_wait_ready(true);
     nand_spi_end();
     if (!stopped || nand_spi_fault) {
         nand_stream_unknown = true;
-        BK_LOGW(TAG, "SD NAND CMD12 failed at LBA=%lu; reboot required\r\n", (unsigned long)sector);
+        BK_LOGW(TAG, "SD NAND CMD12 failed at LBA=%lu R1=0x%02x; reboot required\r\n",
+                (unsigned long)sector, (unsigned)stop_r1);
         return RES_ERROR;
     }
     if (done != count) {
@@ -681,6 +760,232 @@ static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
     }
     return RES_OK;
 }
+
+#ifdef ATOMCAM_NAND_READ_DIAG
+/* No diskio/FatFs: compare the same scattered windows against slow CMD17
+ * reads on every pass. Never retry a failed CMD18 as a successful CMD17. */
+#define DIAG_WINDOWS 8u
+#define DIAG_BLOCKS  4u
+#define DIAG_ROUNDS  64u
+static uint32_t diag_lba[DIAG_WINDOWS];
+static uint8_t diag_ref[DIAG_WINDOWS][DIAG_BLOCKS * SECTOR_SIZE];
+static uint8_t diag_buf[DIAG_BLOCKS * SECTOR_SIZE];
+
+static bool diag_reference(uint32_t sectors)
+{
+    if (sectors < DIAG_WINDOWS * DIAG_BLOCKS) return false;
+    for (unsigned w = 0; w < DIAG_WINDOWS; ++w) {
+        diag_lba[w] = (uint64_t)(sectors - DIAG_BLOCKS) * w / (DIAG_WINDOWS - 1);
+        for (unsigned b = 0; b < DIAG_BLOCKS; ++b) {
+            if (!nand_read_data(17, nand_address(diag_lba[w] + b),
+                                diag_ref[w] + b * SECTOR_SIZE, SECTOR_SIZE)) return false;
+        }
+    }
+    return true;
+}
+
+/* Group 1: query first, then switch at XTAL speed. nand_read_data checks
+ * the whole 64-byte status CRC and supplies eight trailing clocks. */
+static bool diag_switch(bool high)
+{
+    uint8_t status[64];
+    unsigned fn = high ? 1u : 0u;
+    unsigned mask = 1u << fn;
+    for (unsigned set = 0; set <= 1; ++set) {
+        if (!nand_read_data(6, (set << 31) | 0x00fffff0u | fn, status, sizeof(status))) {
+            BK_LOGW(TAG, "NAND-RO CMD6 %s fn=%u failed\r\n", set ? "switch" : "check", fn);
+            return false;
+        }
+        BK_LOGI(TAG, "NAND-RO CMD6 %s fn=%u support=0x%02x selected=%u ver=%u busy=0x%02x\r\n",
+                set ? "switch" : "check", fn, status[13], status[16] & 15u, status[17], status[29]);
+        if (!(status[13] & mask) || (status[16] & 15u) != fn || status[17] > 1 ||
+            (status[17] == 1 && (status[29] & mask))) return false;
+    }
+    rtos_delay_milliseconds(1);
+    return true;
+}
+
+/* Keep CS asserted after the normal R1 poll, even for an unexpected R1.
+ * Capture without compensation. Return bit phase, or -1 for invalid data. */
+static int diag_capture(const char *mode, unsigned block)
+{
+    (void)nand_spi_cmd(17, nand_address(block));
+    memcpy(diag_buf, diag_r1_bytes, diag_r1_count);
+    bool got = diag_r1_count && nand_spi_transfer(NULL, diag_buf + diag_r1_count,
+                                                 sizeof(diag_buf) - diag_r1_count);
+    nand_spi_end();
+    if (!got || nand_spi_fault) {
+        BK_LOGE(TAG, "NAND-RO RAW %s capture failed\r\n", mode);
+        return -1;
+    }
+    const uint8_t *p = diag_buf;
+    BK_LOGI(TAG, "NAND-RO RAW %s 6500 kHz LBA=%u poll=%u head=%02x %02x %02x %02x %02x %02x %02x %02x\r\n",
+            mode, block, diag_r1_count, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    nand_diag_frame_t f;
+    bool full = nand_diag_decode(p, sizeof(diag_buf), diag_ref[0] + block * SECTOR_SIZE, &f);
+    bool valid = full && f.crc == f.wire_crc && f.match;
+    BK_LOGI(TAG, "NAND-RO RAW %s R1_bit=%u R1=%02x token=%02x full=%u CRC=%04x wire=%04x match=%u %s\r\n",
+            mode, f.r1_bit, f.r1, f.token, full, f.crc, f.wire_crc, f.match,
+            !valid ? "INVALID" : f.r1_bit % 8 ? "SHIFTED" : "ALIGNED");
+    return valid ? (int)(f.r1_bit % 8) : -1;
+}
+
+/* CMD6's function number is not a guarantee of receive alignment. Measure
+ * both transitions with raw bytes, before applying any correction. */
+static bool diag_calibrate_rx(const char *stage)
+{
+    diag_early = false;
+    int phase = diag_capture(stage, 3);
+    if ((phase != 0 && phase != 7) || diag_capture(stage, 0) != phase) {
+        BK_LOGE(TAG, "NAND-RO %s inconsistent or invalid frames; power cycle required\r\n", stage);
+        return false;
+    }
+    if (phase == 7 && !memcmp(diag_ref[0], diag_ref[0] + 1, SECTOR_SIZE - 1)) {
+        BK_LOGE(TAG, "NAND-RO LBA 0 uniform; insufficient alignment evidence, power cycle required\r\n");
+        return false;
+    }
+    diag_early = phase == 7;
+    BK_LOGI(TAG, "NAND-RO %s RX correction=%u bit\r\n", stage, (unsigned)diag_early);
+    return true;
+}
+
+/* Keep the first address identical to the first CMD17 in diag_pass. */
+static bool diag_xtal_check(void)
+{
+    bool safe = !nand_stream_unknown && !nand_spi_fault;
+    (void)nand_spi_set_ceiling(6500000u, false);
+    if (!safe) {
+        BK_LOGE(TAG, "NAND-RO unsafe stream or SPI fault; no recovery command, power cycle required\r\n");
+        return false;
+    }
+    for (unsigned n = 0; n < 2; ++n) {
+        unsigned lba = n ? 0 : 3;
+        if (!nand_read_data(17, nand_address(lba), diag_buf, SECTOR_SIZE) ||
+            memcmp(diag_buf, diag_ref[0] + lba * SECTOR_SIZE, SECTOR_SIZE)) {
+            BK_LOGE(TAG, "NAND-RO HS XTAL 6500 kHz CMD17 LBA=%u FAIL; power cycle required\r\n", lba);
+            return false;
+        }
+    }
+    BK_LOGI(TAG, "NAND-RO HS XTAL 6500 kHz CMD17 LBA=3,0 PASS\r\n");
+    return true;
+}
+
+static bool diag_pass(unsigned khz, unsigned div, uint32_t cal)
+{
+    scope_apll(cal, 0xC2A0AE86);
+    spi_ll_set_clk_div(nand_hw, div);
+    sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_APLL);
+    bool ok = sys_ll_get_cpu_26m_wdt_clk_div_clksel_spi1() == 1 &&
+              nand_hw->ctrl.clk_rate == div && sys_ll_get_ana_reg26_value() == cal;
+    BK_LOGI(TAG, "NAND-RO target=%u kHz CAL=0x%08lx DIV=%u regs=%s\r\n",
+            khz, (unsigned long)cal, div, ok ? "OK" : "FAIL");
+    diag_crc_errors = diag_timeouts = 0;
+    unsigned singles = 0, multi = 0, mismatches = 0;
+    uint32_t rng = 0x72580001u;
+    uint64_t started = bk_aon_rtc_get_us();
+    for (unsigned r = 0; ok && r < DIAG_ROUNDS; ++r) {
+        rng = rng * 1664525u + 1013904223u;
+        unsigned w = (rng >> 16) % DIAG_WINDOWS;
+        unsigned b = (rng >> 24) % DIAG_BLOCKS;
+        uint32_t lba = diag_lba[w] + b;
+        ok = nand_read_data(17, nand_address(lba), diag_buf, SECTOR_SIZE);
+        if (ok && memcmp(diag_buf, diag_ref[w] + b * SECTOR_SIZE, SECTOR_SIZE)) {
+            ++mismatches;
+            ok = false;
+        }
+        if (ok) {
+            ++singles;
+            w = r % DIAG_WINDOWS;
+            lba = diag_lba[w];
+            ok = nand_read_batch(lba, diag_buf, DIAG_BLOCKS) == RES_OK;
+            if (ok && memcmp(diag_buf, diag_ref[w], sizeof(diag_buf))) {
+                ++mismatches;
+                ok = false;
+            }
+            if (ok) multi += DIAG_BLOCKS;
+        }
+        if (!ok) BK_LOGW(TAG, "NAND-RO failed round=%u LBA=%lu\r\n", r + 1, (unsigned long)lba);
+        if ((r & 15u) == 15u) rtos_delay_milliseconds(1);
+    }
+    uint64_t us = bk_aon_rtc_get_us() - started;
+    unsigned kib_s = us ? (unsigned)((singles + multi) * 500000ull / us) : 0;
+    BK_LOGI(TAG, "NAND-RO %u kHz %s CMD17=%u CMD18_blocks=%u CRC=%u SPI_timeout=%u mismatch=%u %u KiB/s\r\n",
+            khz, ok ? "PASS" : "FAIL", singles, multi, diag_crc_errors, diag_timeouts, mismatches, kib_s);
+    return ok;
+}
+
+void atomcam_nand_read_diag(void)
+{
+    BK_LOGI(TAG, "NAND-RO: no mount, no writes; preparing XTAL reference\r\n");
+    /* The diagnostic skips the UI and starts much earlier than normal boot.
+     * Preserve the early probe, then allow a cold card time to settle with CS high. */
+    static const unsigned wait_ms[] = {0, 900, 500};
+    uint32_t sectors = 0;
+    for (unsigned i = 0; i < sizeof(wait_ms) / sizeof(wait_ms[0]); ++i) {
+        if (wait_ms[i]) rtos_delay_milliseconds(wait_ms[i]);
+        BK_LOGI(TAG, "NAND-RO init attempt=%u XTAL wait_ms=%u\r\n", i + 1, wait_ms[i]);
+        sectors = init_onboard_nand(true);
+        if (sectors || nand_spi_fault || !nand_spi_initialized || !bk_gpio_get_output(NAND_CS)) break;
+    }
+    if (!sectors) {
+        BK_LOGE(TAG, "NAND-RO initialization failed; fully power off board and retry\r\n");
+        return;
+    }
+    if (!diag_reference(sectors)) {
+        BK_LOGE(TAG, "NAND-RO reference failed; stop\r\n");
+        return;
+    }
+    uint32_t cfg = sys_ll_get_ana_reg25_value(), cal = sys_ll_get_ana_reg26_value();
+    bool powered_down = sys_ll_get_ana_reg5_pwdaudpll();
+    sys_hal_apll_en(1);
+    static const struct { unsigned khz; uint32_t cal; } hs[] = {
+        {30000, 0x85C4EC4E}, {32000, 0x86276276}, {36000, 0x86EC4EC4}, {40000, 0x87B13B13},
+    };
+    unsigned passed = 0;
+    bool boot_early = diag_early;
+    (void)nand_spi_set_ceiling(6500000u, false);
+    if (!diag_calibrate_rx("BOOT") || diag_early != boot_early) {
+        BK_LOGE(TAG, "NAND-RO boot alignment unconfirmed; power cycle required\r\n");
+        goto restore;
+    }
+    bool baseline = diag_pass(24576, 2, 0x8973CA6F);
+    bool safe = !nand_stream_unknown && !nand_spi_fault;
+    (void)nand_spi_set_ceiling(6500000u, false);
+    if (!safe || !baseline || !diag_switch(true)) {
+        BK_LOGW(TAG, "NAND-RO HS skipped: baseline or CMD6 not confirmed; power cycle before reuse\r\n");
+        goto restore;
+    }
+    /* Change one variable at a time: confirm HS at the CMD6 clock, then
+     * repeat the exact DS baseline with HS active before increasing SCK. */
+    if (!diag_calibrate_rx("HS") || !diag_xtal_check()) goto restore;
+    BK_LOGI(TAG, "NAND-RO HS control at 24576 kHz\r\n");
+    bool control = diag_pass(24576, 2, 0x8973CA6F);
+    if (!diag_xtal_check()) goto restore;
+    if (control) {
+        for (unsigned i = 0; i < sizeof(hs) / sizeof(hs[0]); ++i) {
+            if (diag_pass(hs[i].khz, 1, hs[i].cal)) ++passed;
+            if (!diag_xtal_check()) goto restore;
+        }
+    } else {
+        BK_LOGW(TAG, "NAND-RO HS control failed; skipping 30-40 MHz\r\n");
+    }
+    if (!diag_switch(false)) {
+        BK_LOGE(TAG, "NAND-RO default mode unconfirmed; power cycle required\r\n");
+        goto restore;
+    }
+    if (!diag_calibrate_rx("POST-DS")) goto restore;
+    baseline = diag_pass(24576, 2, 0x8973CA6F);
+    BK_LOGI(TAG, "NAND-RO done HS passed=%u/4 final reference=%s POST-DS phase=%s\r\n",
+            passed, baseline ? "PASS" : "FAIL", diag_early ? "SHIFTED" : "ALIGNED");
+    if (diag_early || !baseline)
+        BK_LOGW(TAG, "NAND-RO original DS read state not restored; power cycle before reuse\r\n");
+restore:
+    diag_early = false;
+    (void)nand_spi_set_ceiling(NAND_SPI_INIT_HZ, false);
+    scope_apll(cal, cfg);
+    if (powered_down) sys_hal_apll_en(0);
+}
+#endif
 
 /* Measure post-response and stop-token ready waits, not command setup. */
 static bool nand_program_ready(bool cleanup)

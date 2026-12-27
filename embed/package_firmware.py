@@ -15,11 +15,13 @@ version = match[1]
 if version.encode() + b'\0' not in (ap / 'app.bin').read_bytes():
     raise SystemExit('AP binary does not match build ID')
 
-# Scope firmware has no USB/update UI. Publish a UART image only.
-if '#define ATOMCAM_SPI1_SCOPE 1' in (ap / 'armino/ap/atomcam_scope.h').read_text():
-    dest = build.parents[1] / 'spi1-scope.bin'
+# Diagnostic firmware has no USB/update UI. Publish a UART image only.
+diag = (ap / 'armino/ap/atomcam_scope.h').read_text()
+if '#define ATOMCAM_' in diag:
+    name = 'nand-read-diag' if 'ATOMCAM_NAND_READ_DIAG' in diag else 'spi1-scope'
+    dest = build.parents[1] / f'{name}.bin'
     dest.write_bytes((package / 'all-app.bin').read_bytes())
-    print(f'SPI1 scope only (UART): {dest}')
+    print(f'{name} only (UART): {dest}')
     raise SystemExit(0)
 
 rbl = (package / 'app_pack.rbl').read_bytes()
