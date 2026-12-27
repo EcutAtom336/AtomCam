@@ -22,6 +22,7 @@
 #include "sys_driver.h"
 #ifdef ATOMCAM_SPI1_SCOPE
 #include "sys_ll.h"
+#include <driver/dma.h>
 #endif
 
 #define TAG "AtomCam storage"
@@ -224,6 +225,61 @@ static bk_err_t nand_spi_init(void)
 }
 
 #ifdef ATOMCAM_SPI1_SCOPE
+/* Largest whole-word burst fitting the 12-bit SPI byte counter. Use a
+ * separate DMA channel: the SDK SPI writer waits forever on its semaphore
+ * and may return before the last byte leaves the wire. */
+#define SCOPE_BYTES 4092u
+_Static_assert(SCOPE_BYTES <= SPI_F_TX_TRANS_LEN_M && SCOPE_BYTES % 4 == 0, "SPI DMA length");
+
+static dma_id_t scope_dma_init(void)
+{
+    static uint32_t dummy = 0xffffffffu;
+    const dma_config_t config = {
+        .mode = DMA_WORK_MODE_SINGLE,
+        .src = {.dev = DMA_DEV_DTCM, .width = DMA_DATA_WIDTH_32BITS,
+                .addr_inc_en = DMA_ADDR_INC_DISABLE, .start_addr = (uint32_t)&dummy},
+        .dst = {.dev = DMA_DEV_GSPI1, .width = DMA_DATA_WIDTH_8BITS,
+                .addr_inc_en = DMA_ADDR_INC_DISABLE, .start_addr = SPI_R_DATA(NAND_SPI)},
+    };
+    dma_id_t id = bk_dma_alloc(DMA_DEV_GSPI1);
+    if (id == DMA_ID_MAX) return id;
+    if (bk_dma_init(id, &config) != BK_OK) goto release;
+#if CONFIG_SPE
+    if (bk_dma_set_src_sec_attr(id, DMA_ATTR_SEC) != BK_OK ||
+        bk_dma_set_dest_sec_attr(id, DMA_ATTR_SEC) != BK_OK) {
+        bk_dma_deinit(id);
+        goto release;
+    }
+#endif
+    return id;
+release:
+    bk_dma_free(DMA_DEV_GSPI1, id);
+    return DMA_ID_MAX;
+}
+
+static bool scope_dma_burst(dma_id_t id)
+{
+    if (!bk_gpio_get_output(NAND_CS) || bk_dma_set_transfer_len(id, SCOPE_BYTES) != BK_OK)
+        return false;
+    spi_ll_clear_tx_fifo(nand_hw);
+    spi_ll_clear_tx_finish_int_status(nand_hw);
+    spi_ll_set_tx_trans_len(nand_hw, SCOPE_BYTES);
+    uint32_t start = rtos_get_time();
+    spi_ll_enable_tx(nand_hw);
+    bool ok = bk_dma_start(id) == BK_OK;
+    while (ok) {
+        bool expired = rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS;
+        if (spi_ll_is_tx_finish_int_triggered(nand_hw, spi_ll_get_interrupt_status(nand_hw)) &&
+            !bk_dma_get_enable_status(id)) break;
+        if (expired) ok = false;
+    }
+    spi_ll_disable_tx(nand_hw);
+    if (!ok) BK_LOGE(TAG, "SPI1 DMA TX failed: status=0x%08lx remaining=%lu\r\n",
+                     (unsigned long)spi_ll_get_interrupt_status(nand_hw),
+                     (unsigned long)bk_dma_get_remain_len(id));
+    return bk_dma_stop(id) == BK_OK && ok;
+}
+
 /* Mirror the BK7258 SPI HAL trigger sequence, but keep SPI1 on XTAL while
  * the shared PLL changes. A readback is NOT a measurement of PLL lock. */
 static void scope_apll(uint32_t cal, uint32_t config)
@@ -238,60 +294,90 @@ static void scope_apll(uint32_t cal, uint32_t config)
 
 void atomcam_spi1_scope(void)
 {
-    /* CAL=0: fixed XTAL. Compare DIV=6 and DIV=2 without retuning the
-     * same 98.304 MHz PLL. APLL DIV=1 words are experimental only. */
+    /* DIV=1: experimental extrapolation from SDK I2S presets, APLL=2*SCK.
+     * 28 MHz is a known unstable control. Keep CS high throughout. */
+#define SCOPE_KHZ(k) { (k) * 1000u, 1u, 0x80000000u | (uint32_t)(((uint64_t)(k) << 26) / 20800u) }
     static const struct { unsigned hz, div; uint32_t cal; } steps[] = {
-        {3250000, 4, 0}, {13000000, 1, 0},
-        {8192000, 6, 0x8973CA6F}, {24576000, 2, 0x8973CA6F},
-        {22579200, 2, 0x88AF2EC9},
-        {40000000, 1, 0x87B13B13}, {36000000, 1, 0x86EC4EC4},
-        {32000000, 1, 0x86276276}, {30000000, 1, 0x85C4EC4E},
-        {28000000, 1, 0x85627627}, {26000000, 1, 0x85000000},
         {24576000, 2, 0x8973CA6F},
+        SCOPE_KHZ(28000), SCOPE_KHZ(28500), SCOPE_KHZ(29000), SCOPE_KHZ(29500),
+        SCOPE_KHZ(30000), SCOPE_KHZ(31000), SCOPE_KHZ(32000), SCOPE_KHZ(33000),
+        SCOPE_KHZ(34000), SCOPE_KHZ(35000), SCOPE_KHZ(36000), SCOPE_KHZ(37000),
+        SCOPE_KHZ(38000), SCOPE_KHZ(39000), SCOPE_KHZ(40000),
     };
+#undef SCOPE_KHZ
     if (nand_spi_init() != BK_OK || !bk_gpio_get_output(NAND_CS)) {
         BK_LOGE(TAG, "SPI1 scope: setup or CS failed\r\n");
+        return;
+    }
+    if (setup_gpio(GPIO_51, false, false) != BK_OK) {
+        BK_LOGE(TAG, "SPI1 scope: shutter GPIO51 setup failed\r\n");
+        return;
+    }
+    spi_ll_disable_rx(nand_hw);
+    dma_id_t dma = scope_dma_init();
+    if (dma == DMA_ID_MAX) {
+        BK_LOGE(TAG, "SPI1 scope: DMA setup failed\r\n");
         return;
     }
     uint32_t saved_cfg = sys_ll_get_ana_reg25_value();
     uint32_t saved_cal = sys_ll_get_ana_reg26_value();
     bool powered_down = sys_ll_get_ana_reg5_pwdaudpll();
-    BK_LOGI(TAG, "SPI1 scope: GPIO2 SCK, GPIO3 CS high; targets NOT measured; start in 3s\r\n");
-    rtos_delay_milliseconds(3000);
-    bool pll_used = false;
-    bool ok = true;
-    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+    BK_LOGI(TAG, "SPI1 scope: TX DMA %u B, GPIO2 SCK, GPIO3 CS high; targets NOT measured; shutter GPIO51: next\r\n", SCOPE_BYTES);
+    /* Active low, external pull-up. Require a stable release even at boot. */
+    bool sampled_down = !bk_gpio_get_input(GPIO_51);
+    bool armed = false;
+    uint32_t changed_at = rtos_get_time();
+    sys_hal_apll_en(1);
+    const unsigned count = sizeof(steps) / sizeof(steps[0]);
+    for (unsigned i = 0; ; i = (i + 1) % count) {
         sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_XTAL);
-        bool apll = steps[i].cal != 0;
-        if (apll && !pll_used) {
-            sys_hal_apll_en(1);
-            pll_used = true;
-        }
-        if (apll && (!i || steps[i].cal != steps[i - 1].cal))
-            scope_apll(steps[i].cal, 0xC2A0AE86);
+        scope_apll(steps[i].cal, 0xC2A0AE86);
         spi_ll_set_clk_div(nand_hw, steps[i].div);
-        if (apll) sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_APLL);
+        sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_APLL);
         unsigned src = sys_ll_get_cpu_26m_wdt_clk_div_clksel_spi1();
         uint32_t cal = sys_ll_get_ana_reg26_value();
         unsigned div = nand_hw->ctrl.clk_rate;
         BK_LOGI(TAG, "SPI1 scope #%u %s target=%u Hz SRC=%u DIV=%u CAL=0x%08lx CFG=0x%08lx\r\n",
-                i + 1, !apll ? "XTAL" : (steps[i].div == 1 ? "experimental" : "reference"),
+                i + 1, i == 0 ? "reference" : (i == 1 ? "unstable control" : "experimental"),
                 steps[i].hz, src, div, (unsigned long)cal, (unsigned long)sys_ll_get_ana_reg25_value());
-        ok = src == (unsigned)apll && (!apll || cal == steps[i].cal) && div == steps[i].div;
+        bool ok = src == 1 && cal == steps[i].cal && div == steps[i].div;
         uint32_t start = rtos_get_time();
+        uint32_t last_yield = start;
         uint64_t active_us = 0;
         unsigned batches = 0;
-        while (ok && rtos_get_time() - start < 5000u) {
+        while (ok) {
             uint64_t before = bk_aon_rtc_get_us();
-            ok = bk_gpio_get_output(NAND_CS) && nand_spi_transfer(NULL, NULL, 1024);
+            ok = scope_dma_burst(dma);
             if (!ok) break;
             active_us += bk_aon_rtc_get_us() - before;
             ++batches;
-            rtos_delay_milliseconds(1);
-        }
-        if (batches) {
-            BK_LOGI(TAG, "SPI1 scope #%u avg_us/1024B=%u (includes FIFO gaps) batches=%u\r\n",
-                    i + 1, (unsigned)(active_us / batches), batches);
+            uint32_t now = rtos_get_time();
+            bool down = !bk_gpio_get_input(GPIO_51);
+            if (down != sampled_down) {
+                sampled_down = down;
+                changed_at = now;
+            }
+            bool stable = now - changed_at >= 25u;
+            if (stable && !down) armed = true;
+            bool next = stable && down && armed;
+            if (next || now - start >= 5000u) {
+                if (active_us) {
+                    unsigned kbps = (unsigned)((uint64_t)batches * SCOPE_BYTES * 8000u / active_us);
+                    BK_LOGI(TAG, "SPI1 scope #%u DMA avg_us/%uB=%u payload_kbps=%u batches=%u\r\n",
+                            i + 1, SCOPE_BYTES, (unsigned)(active_us / batches), kbps, batches);
+                }
+                if (next) {
+                    armed = false;
+                    break;
+                }
+                start = now;
+                active_us = 0;
+                batches = 0;
+            }
+            if (now - last_yield >= 100u) {
+                rtos_delay_milliseconds(1);
+                last_yield = rtos_get_time();
+            }
         }
         if (!ok) {
             BK_LOGE(TAG, "SPI1 scope aborted at #%u: check SRC/CAL/DIV, CS and transfer\r\n", i + 1);
@@ -300,11 +386,11 @@ void atomcam_spi1_scope(void)
     }
     sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_XTAL);
     spi_ll_set_clk_div(nand_hw, NAND_SPI_XTAL_HZ / (2u * NAND_SPI_INIT_HZ));
-    if (pll_used) {
-        scope_apll(saved_cal, saved_cfg);
-        if (powered_down) sys_hal_apll_en(0);
-    }
-    BK_LOGI(TAG, "SPI1 scope %s; SCK stopped, APLL restore requested\r\n", ok ? "done" : "failed");
+    scope_apll(saved_cal, saved_cfg);
+    if (powered_down) sys_hal_apll_en(0);
+    bk_dma_deinit(dma);
+    bk_dma_free(DMA_DEV_GSPI1, dma);
+    BK_LOGI(TAG, "SPI1 scope failed; SCK stopped, APLL restore requested\r\n");
 }
 #endif
 
