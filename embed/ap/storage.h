@@ -6,6 +6,8 @@
 #include "atomcam_ffconf.h"
 #include "ff.h"
 
+void atomcam_spi1_scope(void); /* Diagnostic image only. */
+
 #define ATOMCAM_STORAGE_INTERNAL "0:"
 #define ATOMCAM_STORAGE_EXTERNAL "1:"
 #define ATOMCAM_STORAGE_INTERNAL_DRIVE 0u

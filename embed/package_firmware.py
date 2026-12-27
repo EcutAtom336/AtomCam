@@ -15,6 +15,13 @@ version = match[1]
 if version.encode() + b'\0' not in (ap / 'app.bin').read_bytes():
     raise SystemExit('AP binary does not match build ID')
 
+# Scope firmware has no USB/update UI. Publish a UART image only.
+if '#define ATOMCAM_SPI1_SCOPE 1' in (ap / 'armino/ap/atomcam_scope.h').read_text():
+    dest = build.parents[1] / 'spi1-scope.bin'
+    dest.write_bytes((package / 'all-app.bin').read_bytes())
+    print(f'SPI1 scope only (UART): {dest}')
+    raise SystemExit(0)
+
 rbl = (package / 'app_pack.rbl').read_bytes()
 if not (96 < len(rbl) <= 0x2fd000 and rbl[:4] == b'RBL\0' and
         struct.unpack_from('<II', rbl, 88) == (len(rbl) - 96, zlib.crc32(rbl[:92])) and

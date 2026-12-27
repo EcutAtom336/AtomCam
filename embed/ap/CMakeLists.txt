@@ -55,7 +55,7 @@ target_include_directories(__armino_bk_usb PRIVATE "${usb_dir}/CherryUSB/port/be
 set(build_id_header "${CMAKE_CURRENT_BINARY_DIR}/atomcam_build_id.h")
 add_custom_target(atomcam_build_id
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${build_id_header}" -P "${CMAKE_CURRENT_LIST_DIR}/build_id.cmake"
-    BYPRODUCTS "${build_id_header}" VERBATIM)
+    BYPRODUCTS "${build_id_header}" "${CMAKE_CURRENT_BINARY_DIR}/atomcam_scope.h" VERBATIM)
 add_dependencies(${COMPONENT_LIB} atomcam_build_id)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 

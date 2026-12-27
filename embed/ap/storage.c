@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "atomcam_scope.h"
 #include "diskio.h"
 
 #include <string.h>
@@ -19,6 +20,9 @@
 #include "spi_ll.h"
 #include "sys_hal.h"
 #include "sys_driver.h"
+#ifdef ATOMCAM_SPI1_SCOPE
+#include "sys_ll.h"
+#endif
 
 #define TAG "AtomCam storage"
 #define NAND_SPI  SPI_ID_1 /* GPIO2 SCK, GPIO4 MOSI, GPIO5 MISO */
@@ -218,6 +222,91 @@ static bk_err_t nand_spi_init(void)
     nand_spi_initialized = true;
     return BK_OK;
 }
+
+#ifdef ATOMCAM_SPI1_SCOPE
+/* Mirror the BK7258 SPI HAL trigger sequence, but keep SPI1 on XTAL while
+ * the shared PLL changes. A readback is NOT a measurement of PLL lock. */
+static void scope_apll(uint32_t cal, uint32_t config)
+{
+    sys_hal_apll_cal_val_set(cal);
+    sys_hal_apll_config_set(config);
+    sys_hal_apll_spi_trigger_set(1);
+    delay(10);
+    sys_hal_apll_spi_trigger_set(0);
+    rtos_delay_milliseconds(10);
+}
+
+void atomcam_spi1_scope(void)
+{
+    /* CAL=0: fixed XTAL. Compare DIV=6 and DIV=2 without retuning the
+     * same 98.304 MHz PLL. APLL DIV=1 words are experimental only. */
+    static const struct { unsigned hz, div; uint32_t cal; } steps[] = {
+        {3250000, 4, 0}, {13000000, 1, 0},
+        {8192000, 6, 0x8973CA6F}, {24576000, 2, 0x8973CA6F},
+        {22579200, 2, 0x88AF2EC9},
+        {40000000, 1, 0x87B13B13}, {36000000, 1, 0x86EC4EC4},
+        {32000000, 1, 0x86276276}, {30000000, 1, 0x85C4EC4E},
+        {28000000, 1, 0x85627627}, {26000000, 1, 0x85000000},
+        {24576000, 2, 0x8973CA6F},
+    };
+    if (nand_spi_init() != BK_OK || !bk_gpio_get_output(NAND_CS)) {
+        BK_LOGE(TAG, "SPI1 scope: setup or CS failed\r\n");
+        return;
+    }
+    uint32_t saved_cfg = sys_ll_get_ana_reg25_value();
+    uint32_t saved_cal = sys_ll_get_ana_reg26_value();
+    bool powered_down = sys_ll_get_ana_reg5_pwdaudpll();
+    BK_LOGI(TAG, "SPI1 scope: GPIO2 SCK, GPIO3 CS high; targets NOT measured; start in 3s\r\n");
+    rtos_delay_milliseconds(3000);
+    bool pll_used = false;
+    bool ok = true;
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_XTAL);
+        bool apll = steps[i].cal != 0;
+        if (apll && !pll_used) {
+            sys_hal_apll_en(1);
+            pll_used = true;
+        }
+        if (apll && (!i || steps[i].cal != steps[i - 1].cal))
+            scope_apll(steps[i].cal, 0xC2A0AE86);
+        spi_ll_set_clk_div(nand_hw, steps[i].div);
+        if (apll) sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_APLL);
+        unsigned src = sys_ll_get_cpu_26m_wdt_clk_div_clksel_spi1();
+        uint32_t cal = sys_ll_get_ana_reg26_value();
+        unsigned div = nand_hw->ctrl.clk_rate;
+        BK_LOGI(TAG, "SPI1 scope #%u %s target=%u Hz SRC=%u DIV=%u CAL=0x%08lx CFG=0x%08lx\r\n",
+                i + 1, !apll ? "XTAL" : (steps[i].div == 1 ? "experimental" : "reference"),
+                steps[i].hz, src, div, (unsigned long)cal, (unsigned long)sys_ll_get_ana_reg25_value());
+        ok = src == (unsigned)apll && (!apll || cal == steps[i].cal) && div == steps[i].div;
+        uint32_t start = rtos_get_time();
+        uint64_t active_us = 0;
+        unsigned batches = 0;
+        while (ok && rtos_get_time() - start < 5000u) {
+            uint64_t before = bk_aon_rtc_get_us();
+            ok = bk_gpio_get_output(NAND_CS) && nand_spi_transfer(NULL, NULL, 1024);
+            if (!ok) break;
+            active_us += bk_aon_rtc_get_us() - before;
+            ++batches;
+            rtos_delay_milliseconds(1);
+        }
+        if (batches) {
+            BK_LOGI(TAG, "SPI1 scope #%u avg_us/1024B=%u (includes FIFO gaps) batches=%u\r\n",
+                    i + 1, (unsigned)(active_us / batches), batches);
+        }
+        if (!ok) {
+            BK_LOGE(TAG, "SPI1 scope aborted at #%u: check SRC/CAL/DIV, CS and transfer\r\n", i + 1);
+            break;
+        }
+    }
+    sys_hal_spi_select_clock(NAND_SPI, SPI_CLK_XTAL);
+    spi_ll_set_clk_div(nand_hw, NAND_SPI_XTAL_HZ / (2u * NAND_SPI_INIT_HZ));
+    if (pll_used) {
+        scope_apll(saved_cal, saved_cfg);
+        if (powered_down) sys_hal_apll_en(0);
+    }
+    BK_LOGI(TAG, "SPI1 scope %s; SCK stopped, APLL restore requested\r\n", ok ? "done" : "failed");
+}
+#endif
 
 /* Select the fastest representable SCK no higher than the target. Round
  * the divider UP (the SDK setter rounds down and can overshoot the limit). */
