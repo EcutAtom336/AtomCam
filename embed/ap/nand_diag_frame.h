@@ -14,6 +14,75 @@ static inline uint8_t nand_diag_realign(uint8_t *previous, uint8_t raw)
     return aligned;
 }
 
+/* Decode only up to the first non-idle byte. Any bytes after it must
+ * remain raw for the fused payload/CRC pass. Return bytes consumed. */
+static inline unsigned nand_diag_scan_token(const uint8_t *raw, unsigned len,
+                                            uint8_t *carry, uint8_t *token)
+{
+    *token = 0xff;
+    for (unsigned i = 0; i < len; ++i) {
+        *token = carry ? nand_diag_realign(carry, raw[i]) : raw[i];
+        if (*token != 0xff) return i + 1;
+    }
+    return len;
+}
+
+/* Build once, outside the timed reads. Keep the nibble implementation as
+ * the independent reference for frame validation and the original DMA run. */
+static inline void nand_diag_crc_table(uint16_t table[256])
+{
+    for (unsigned i = 0; i < 256; ++i) table[i] = sd_data_crc(0, (uint8_t)i);
+}
+
+/* NULL carry means aligned data. Otherwise the token supplies the first bit
+ * and the last raw payload byte supplies the first bit of the wire CRC. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static uint16_t nand_diag_finish_sector(uint8_t data[512], uint8_t *carry,
+                                        const uint16_t table[256])
+{
+    uint16_t crc = 0;
+    unsigned prev = carry ? *carry : 0;
+    for (unsigned i = 0; i < 512; ++i) {
+        unsigned raw = data[i], byte = raw;
+        if (carry) {
+            byte = (uint8_t)((prev << 7) | (raw >> 1));
+            data[i] = byte;
+            prev = raw;
+        }
+        crc = (uint16_t)((crc << 8) ^ table[(crc >> 8) ^ byte]);
+    }
+    if (carry) *carry = (uint8_t)prev;
+    return crc;
+}
+
+/* One delayed CRC check. Save the raw token byte for the CPU, but advance
+ * the live SPI carry immediately so the trailer/next token decode normally. */
+typedef struct {
+    uint8_t *data;
+    uint8_t token;
+    bool shifted;
+    uint16_t wire;
+} nand_diag_pending_t;
+
+static inline void nand_diag_defer(nand_diag_pending_t *p, uint8_t data[512], uint8_t *carry)
+{
+    p->data = data;
+    p->shifted = carry != NULL;
+    if (carry) {
+        p->token = *carry;
+        *carry = data[511];
+    }
+}
+
+static inline bool nand_diag_verify_pending(nand_diag_pending_t *p, const uint16_t table[256])
+{
+    uint16_t crc = nand_diag_finish_sector(p->data, p->shifted ? &p->token : NULL, table);
+    p->data = NULL;
+    return crc == p->wire;
+}
+
 /* A raw 0x03 alone can mean IDLE + ERASE_RESET. Only the exact early
  * signature is a candidate, never sufficient to accept initialization. */
 static inline bool nand_diag_early_idle(const uint8_t *raw, size_t len)

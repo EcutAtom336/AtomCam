@@ -3,8 +3,125 @@
 #include <string.h>
 #include "nand_diag_frame.h"
 
+static void test_fast_dma(void)
+{
+    uint16_t table[256];
+    nand_diag_crc_table(table);
+    uint32_t seed = 7258;
+    for (unsigned n = 0; n < 256; ++n) {
+        uint8_t expected[514], data[512];
+        uint16_t crc = 0;
+        for (unsigned i = 0; i < 512; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            expected[i] = n < 2 ? (uint8_t)(255 * n) : (uint8_t)(seed >> 24);
+            crc = sd_data_crc(crc, expected[i]);
+        }
+        expected[512] = crc >> 8;
+        expected[513] = (uint8_t)crc;
+        memcpy(data, expected, sizeof(data));
+        assert(nand_diag_finish_sector(data, NULL, table) == crc);
+        assert(!memcmp(data, expected, sizeof(data)));
+        uint8_t carry = 0xfc | (expected[0] >> 7);
+        for (unsigned i = 0; i < 512; ++i)
+            data[i] = (expected[i] << 1) | (expected[i + 1] >> 7);
+        assert(nand_diag_finish_sector(data, &carry, table) == crc);
+        assert(!memcmp(data, expected, sizeof(data)));
+        assert(nand_diag_realign(&carry, (uint8_t)(crc >> 7)) == expected[512]);
+        assert(nand_diag_realign(&carry, (uint8_t)((crc << 1) | 1)) == expected[513]);
+    }
+}
+
+static void test_token_batches(void)
+{
+    uint16_t table[256];
+    nand_diag_crc_table(table);
+    for (unsigned shifted = 0; shifted < 2; ++shifted) {
+        for (unsigned pos = 0; pos < 64; ++pos) {
+            uint8_t frame[64 + 512 + 3], raw[sizeof(frame)], data[512];
+            memset(frame, 0xff, sizeof(frame));
+            frame[pos] = 0xfe;
+            uint16_t crc = 0;
+            for (unsigned i = 0; i < 512; ++i) {
+                frame[pos + 1 + i] = (uint8_t)(pos * 137 + i);
+                crc = sd_data_crc(crc, frame[pos + 1 + i]);
+            }
+            frame[pos + 513] = crc >> 8;
+            frame[pos + 514] = (uint8_t)crc;
+            for (unsigned i = 0; i + 1 < sizeof(frame); ++i)
+                raw[i] = shifted ? (frame[i] << 1) | (frame[i + 1] >> 7) : frame[i];
+            uint8_t prev = 0xff, token;
+            uint8_t *carry = shifted ? &prev : NULL;
+            unsigned offset = 0, used;
+            do {
+                assert(offset <= pos);
+                used = nand_diag_scan_token(raw + offset, 16, carry, &token);
+                offset += 16;
+            } while (token == 0xff);
+            assert(token == 0xfe && offset - 16 + used == pos + 1);
+            unsigned prefix = 16 - used;
+            memcpy(data, raw + offset - prefix, prefix);
+            if (prefix) {
+                memcpy(data + prefix, raw + offset, 32 - prefix);
+                offset += 32 - prefix;
+                prefix = 32;
+            }
+            memcpy(data + prefix, raw + offset, 512 - prefix);
+            assert(nand_diag_finish_sector(data, carry, table) == crc);
+            assert(!memcmp(data, frame + pos + 1, 512));
+            if (shifted) assert(nand_diag_realign(carry, raw[pos + 513]) == (crc >> 8));
+        }
+    }
+    const uint8_t error[] = {0xff, 0x0b, 0xfe};
+    uint8_t token;
+    assert(nand_diag_scan_token(error, 3, NULL, &token) == 2 && token == 0x0b);
+}
+
+static void test_pipe(void)
+{
+    uint16_t table[256];
+    nand_diag_crc_table(table);
+    for (unsigned shifted = 0; shifted < 2; ++shifted) {
+        for (unsigned bad = 0; bad <= 2; ++bad) {
+            uint8_t data[2][512], live = 0xff;
+            nand_diag_pending_t pending = {0};
+            for (unsigned b = 0; b < 2; ++b) {
+                uint8_t frame[516] = {0xfe};
+                uint16_t crc = 0;
+                for (unsigned i = 0; i < 512; ++i) {
+                    frame[i + 1] = (uint8_t)(i + b * 193);
+                    crc = sd_data_crc(crc, frame[i + 1]);
+                }
+                frame[513] = crc >> 8;
+                frame[514] = (uint8_t)crc;
+                frame[515] = 0xff;
+                if (shifted) {
+                    for (unsigned i = 0; i < 515; ++i)
+                        frame[i] = (frame[i] << 1) | (frame[i + 1] >> 7);
+                    assert(nand_diag_realign(&live, frame[0]) == 0xfe);
+                }
+                memcpy(data[b], frame + 1, 512);
+                if (b == bad) data[b][123] ^= 4;
+                if (b) {
+                    uint8_t saved = live;
+                    assert(nand_diag_verify_pending(&pending, table) == (bad != 0));
+                    assert(!pending.data && live == saved);
+                }
+                nand_diag_defer(&pending, data[b], shifted ? &live : NULL);
+                pending.wire = shifted ? nand_diag_realign(&live, frame[513]) : frame[513];
+                pending.wire = (pending.wire << 8) | (shifted ? nand_diag_realign(&live, frame[514]) : frame[514]);
+                assert(pending.wire == crc);
+            }
+            assert(nand_diag_verify_pending(&pending, table) == (bad != 1));
+            assert(!pending.data);
+        }
+    }
+}
+
 int main(void)
 {
+    test_pipe();
+    test_token_batches();
+    test_fast_dma();
     const uint8_t warm[] = {0xfe, 0x03}, idle[] = {0xff, 0x01}, erase[] = {0xff, 0x03};
     assert(nand_diag_early_idle(warm, sizeof(warm)));
     assert(!nand_diag_early_idle(warm, 1));
