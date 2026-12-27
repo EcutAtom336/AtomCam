@@ -25,12 +25,14 @@
 #include "main_ui.h"
 #include "home_idle.h"
 #include "usb_storage.h"
+#include "usb_bench.h"
 #include "usb_control.h"
 #include "update.h"
 #include "lcd_display.h"
 #include "storage.h"
 #include "storage_bench.h"
 
+#define BOOT_PROMPT "F2: HS Bench   快门进入主页"
 #define BOOT_TOOLS "F1: Font  F3: NAND  F4: TF  F5: USB"
 #include "ui_port.h"
 
@@ -289,6 +291,7 @@ static void ui_task(beken_thread_arg_t arg)
     bool app_ready = bsp_storage_init() == 0;
     uint32_t pending = 0;
     unsigned usb_luns = 0;
+    enum { BENCH_OFF, BENCH_ACTIVE, BENCH_RETRY } usb_test = BENCH_OFF;
     int bench_drive = -1, bench_pass = 0;
     home_idle_t idle = {0};
     bool dark = false;
@@ -301,7 +304,7 @@ static void ui_task(beken_thread_arg_t arg)
         lv_obj_add_event_cb(boot, boot_key_event, LV_EVENT_KEY, &pending);
         lv_group_add_obj(boot_group, boot);
         lv_indev_set_group(keypad, boot_group);
-        lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
+        lv_label_set_text(prompt, app_ready ? BOOT_PROMPT : "按快门重试 SD NAND");
     } else {
         if (keypad) lv_indev_delete(keypad);
         keypad = NULL;
@@ -325,10 +328,39 @@ static void ui_task(beken_thread_arg_t arg)
         pending = 0;
         bool remote = session.mode != USB_LOCAL;
         if (remote && !usb_luns) key = LV_KEY_RIGHT;
-        if (!usb_luns && !remote) usb_control_poll(app_ready && bench_drive < 0 && !bench_pass);
+        if (!usb_luns && !remote && usb_test == BENCH_OFF) usb_control_poll(app_ready && bench_drive < 0 && !bench_pass);
         bool handoff = usb_luns && atomcam_usb_return_to_hid();
         bool ejected = handoff || (remote && usb_luns && atomcam_usb_ejected());
-        if (bench_pass) {
+        if (usb_test == BENCH_ACTIVE) {
+            usb_bench_sample_t sample;
+            if (key == LV_KEY_LEFT) {
+                if (usb_bench_close()) {
+                    usb_test = BENCH_OFF;
+                    lv_label_set_text(usb_hint, BOOT_TOOLS);
+                    lv_label_set_text(prompt, usb_control_open() ? BOOT_PROMPT : "HID failed - reboot");
+                } else {
+                    lv_label_set_text(prompt, "USB busy - F2: retry");
+                }
+            } else if (usb_bench_sample(rtos_get_time(), &sample)) {
+                lv_label_set_text_fmt(usb_hint, "%s  IN %u.%u  OUT %u.%u MiB/s", sample.link,
+                                      sample.in_tenths / 10, sample.in_tenths % 10,
+                                      sample.out_tenths / 10, sample.out_tenths % 10);
+            }
+        } else if (usb_test == BENCH_RETRY || (!usb_luns && !remote && app_ready &&
+                   bench_drive < 0 && !bench_pass && key == LV_KEY_LEFT)) {
+            if (key == LV_KEY_LEFT && (usb_test == BENCH_RETRY ||
+                (usb_control_open() && usb_control_sleep_close()))) {
+                if (usb_bench_open()) {
+                    usb_test = BENCH_ACTIVE;
+                    lv_label_set_text(usb_hint, "USB HS Bench");
+                    lv_label_set_text(prompt, "PC: hs_bench.py   F2: Exit");
+                } else {
+                    usb_test = BENCH_RETRY;
+                    lv_label_set_text(usb_hint, "HS Bench failed");
+                    lv_label_set_text(prompt, "F2: retry / reboot");
+                }
+            }
+        } else if (bench_pass) {
             if (key == LV_KEY_LEFT) storage_bench_cancel();
             int current = storage_bench_status();
             if (current != bench_pass) {
@@ -348,7 +380,7 @@ static void ui_task(beken_thread_arg_t arg)
             if (key == LV_KEY_LEFT) {
                 bench_drive = -1;
                 lv_label_set_text(usb_hint, BOOT_TOOLS);
-                lv_label_set_text(prompt, "按快门进入主页");
+                lv_label_set_text(prompt, BOOT_PROMPT);
             } else if (key == ATOMCAM_LV_KEY_SHUTTER) {
                 storage_bench_start((unsigned)bench_drive);
                 bench_pass = (bench_drive ? ATOMCAM_TF_PASSES : BENCH_PASSES) + 1; /* Force first status refresh, even on start failure. */
@@ -376,7 +408,7 @@ static void ui_task(beken_thread_arg_t arg)
                 boot_storage_result(tf, "TF 卡", tf_result_text(storage.tf),
                                     storage.tf == ATOMCAM_TF_MOUNTED, storage.tf_clock_hz);
                 lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
-                lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
+                lv_label_set_text(prompt, app_ready ? BOOT_PROMPT : "按快门重试 SD NAND");
                 BK_LOGI(TAG, "USB storage stopped\r\n");
                 char target[UPDATE_ID_SIZE];
                 bool scan = !handoff && (!remote || (session.mode == USB_REMOTE_OTA && ejected));
@@ -440,7 +472,7 @@ static void ui_task(beken_thread_arg_t arg)
                             bsp_storage_init() == 0;
                 boot_storage_result(nand, "SD NAND", app_ready ? "已挂载" : "挂载失败",
                                     app_ready, storage.internal_clock_hz);
-                lv_label_set_text(prompt, app_ready ? "按快门进入主页" : "按快门重试 SD NAND");
+                lv_label_set_text(prompt, app_ready ? BOOT_PROMPT : "按快门重试 SD NAND");
                 lv_label_set_text(usb_hint, app_ready ? BOOT_TOOLS : "");
                 continue; /* Require a new key press to dismiss the check. */
             }

@@ -15,10 +15,14 @@ void atomcam_usb_register(uint8_t *descriptors)
     usbd_desc_register(descriptors);
 }
 
-static void atomcam_usb_setup(uint8_t *setup)
+bool atomcam_usb_high_speed(void)
 {
     /* HSMODE reflects negotiation, unlike HSENAB. Sample after reset/chirp. */
-    bool high = (HWREGB(USB_BASE + MUSB_POWER_OFFSET) & USB_POWER_HSMODE) != 0;
-    if (active_descriptors) atomcam_usb_select_speed(active_descriptors, setup, high);
+    return (HWREGB(USB_BASE + MUSB_POWER_OFFSET) & USB_POWER_HSMODE) != 0;
+}
+
+static void atomcam_usb_setup(uint8_t *setup)
+{
+    if (active_descriptors) atomcam_usb_select_speed(active_descriptors, setup, atomcam_usb_high_speed());
     usbd_event_ep0_setup_complete_handler(setup);
 }

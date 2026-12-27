@@ -176,6 +176,22 @@ AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和
 
 上板测试无卡开机后运行中插入、拔出、再次插入已知正常的 FAT32 或 exFAT TF 卡，核对 `1:` 的挂载/卸载日志和 `0:` 不受影响；再用有备份的测试介质验证读写及重新插入后回读。U5 网表为 ABA，当前协议按同系列 ABB 资料适配，请核对实装。若 U5 CMD0 无响应，测 2.8 V 供电及 GPIO2–5 波形并完整断电重试；若 U6 始终报缺卡，检查 GPIO8 极性和卡座电源。
 
+## USB HS Bench（纯内存双向测速）
+
+板载盘就绪后，在空闲的 `Hardware check` 页按 **F2（左）**，设备从 HID 切换为 `1209:0003`（`AtomCam / HS Bench`）。不共享磁盘，不读写测试文件，不触发 OTA。接数据线，Linux 端在仓库根目录执行（仅需 Python 3 标准库，权限不足时按下文重新安装最新 udev 规则，退出后再进入测速）：
+
+```sh
+python3 embed/hs_bench.py                 # IN、OUT 各 5 秒
+python3 embed/hs_bench.py --seconds 15    # 每个方向 15 秒
+```
+
+设备屏幕每 500 ms 显示当前协商速率（HS 或 FS）及 IN/OUT 实时 MiB/s，无流量时归零。主机先读（IN：设备 → PC），再写（OUT：PC → 设备），按方向输出平均 MiB/s 和 Mbit/s。使用同步 64 KiB Bulk 请求，预热不计时，检查每次传输长度及 IN 预热和最后一块的数据模式；OUT 仅接收到 RAM 后丢弃。这测的是 USB 协议栈与主机程序之间的吞吐，不是存储速度或物理层带宽。脚本结束后按 **F2** 恢复 HID；中途按 F2 会中断主机请求。F5 仍为 U 盘模式。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -isystem ../armino/bk_avdk_smp/ap/include \
+  embed/tests/usb_bench_test.c -o /tmp/atomcam-bench-test && /tmp/atomcam-bench-test
+```
+
 ## USB 移动存储（开机手动进入）
 
 - 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。进 Home 时只保留 HID 控制通道，不自动共享文件；从 Home 也可由电脑发命令让设备重启进入单盘传输模式，见下文。
@@ -197,7 +213,7 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
 
 首次先通过下文所述的手动 V2 拖拽升级或 UART 安装支持 HID 的固件。旧固件不会响应电脑控制命令。使用 Type-C 数据线，先备份，保证供电；全程只连接一台 AtomCam，使用同一 USB 端口。**只连接可信电脑**：HID 命令没有身份验证，主机可要求重启、读写整个板载盘并安装固件，CRC 不是数字签名。
 
-电脑需 Python 3、Linux hidraw、diskseq（建议内核 5.15+）、支持 renameat2 的 libc、udisks2，以及本地会话的挂载和 SG_IO 弹出权限。使用 systemd-logind 的开发机可选安装限定设备的 udev 规则（授予本地活动用户 HID 和板载整盘读写权，勿用于不可信外设），然后重新连接一次：
+电脑需 Python 3、Linux hidraw、diskseq（建议内核 5.15+）、支持 renameat2 的 libc、udisks2，以及本地会话的挂载和 SG_IO 弹出权限。使用 systemd-logind 的开发机可选安装限定设备的 udev 规则（授予本地活动用户 HID、HS Bench 和板载整盘读写权，勿用于不可信外设），然后重新连接一次：
 
 ```sh
 sudo install -m 0644 embed/70-atomcam.rules /etc/udev/rules.d/
