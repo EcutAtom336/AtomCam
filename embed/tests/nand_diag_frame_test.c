@@ -117,8 +117,31 @@ static void test_pipe(void)
     }
 }
 
+static void test_ds_copy(void)
+{
+    uint16_t table[256];
+    nand_diag_crc_table(table);
+    uint8_t slots[2][512], out[1026];
+    nand_diag_pending_t p = {0};
+    memset(out, 0xa5, sizeof(out));
+    for (unsigned b = 0; b < 3; ++b) {
+        uint8_t *slot = slots[p.data == slots[0]];
+        memset(slot, b, 512);
+        if (b) assert(nand_diag_verify_pending(&p, table));
+        nand_diag_defer(&p, slot, NULL);
+        p.dst = out + 1 + (b % 2) * 512;
+        p.wire = 0;
+        for (unsigned i = 0; i < 512; ++i) p.wire = sd_data_crc(p.wire, slot[i]);
+    }
+    p.wire ^= 1;
+    assert(!nand_diag_verify_pending(&p, table));
+    assert(!p.data && out[0] == 0xa5 && out[1025] == 0xa5);
+    for (unsigned i = 0; i < 1024; ++i) assert(out[i + 1] == i / 512);
+}
+
 int main(void)
 {
+    test_ds_copy();
     test_pipe();
     test_token_batches();
     test_fast_dma();

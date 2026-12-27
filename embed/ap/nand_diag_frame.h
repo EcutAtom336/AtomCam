@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "sd_crc.h"
 
 /* An HS reply starting one bit early puts the next byte's MSB in the
@@ -61,6 +62,7 @@ static uint16_t nand_diag_finish_sector(uint8_t data[512], uint8_t *carry,
  * the live SPI carry immediately so the trailer/next token decode normally. */
 typedef struct {
     uint8_t *data;
+    uint8_t *dst; /* Optional caller buffer; publish only after CRC passes. */
     uint8_t token;
     bool shifted;
     uint16_t wire;
@@ -69,6 +71,7 @@ typedef struct {
 static inline void nand_diag_defer(nand_diag_pending_t *p, uint8_t data[512], uint8_t *carry)
 {
     p->data = data;
+    p->dst = NULL;
     p->shifted = carry != NULL;
     if (carry) {
         p->token = *carry;
@@ -78,9 +81,13 @@ static inline void nand_diag_defer(nand_diag_pending_t *p, uint8_t data[512], ui
 
 static inline bool nand_diag_verify_pending(nand_diag_pending_t *p, const uint16_t table[256])
 {
-    uint16_t crc = nand_diag_finish_sector(p->data, p->shifted ? &p->token : NULL, table);
+    uint8_t *raw = p->data;
+    if (!raw) return false;
+    uint16_t crc = nand_diag_finish_sector(raw, p->shifted ? &p->token : NULL, table);
     p->data = NULL;
-    return crc == p->wire;
+    if (crc != p->wire) return false;
+    if (p->dst) memcpy(p->dst, raw, 512);
+    return true;
 }
 
 /* A raw 0x03 alone can mean IDLE + ERASE_RESET. Only the exact early

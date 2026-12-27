@@ -22,10 +22,11 @@
 #include "sys_driver.h"
 #if defined(ATOMCAM_SPI1_SCOPE) || defined(ATOMCAM_NAND_READ_DIAG)
 #include "sys_ll.h"
+#endif
+#include "nand_diag_frame.h"
 #include <driver/dma.h>
 #if CONFIG_CACHE_ENABLE
 #include "cache.h"
-#endif
 #endif
 
 #define TAG "AtomCam storage"
@@ -33,7 +34,8 @@
 #define NAND_CS   GPIO_3  /* U5 DAT3; GPIO CS spans command, response and data */
 #define NAND_SPI_INIT_HZ 250000u
 #define NAND_SPI_XTAL_HZ 26000000u
-#define NAND_SPI_APLL_HZ 98000000u /* SDK SPI APLL setting; nominal */
+#define NAND_SPI_APLL_HZ 98304000u /* Stock APLL, not the SDK's rounded 98 MHz. */
+#define NAND_SPI_DS_HZ 24576000u /* DIV=2, below the 25 MHz Default Speed limit. */
 /* A boot-time read probe cannot validate FIFO headroom when camera IRQs
  * preempt the polling task. Leave space for the entire unattended burst. */
 #define NAND_SPI_BURST 32u
@@ -80,8 +82,7 @@ static spi_hw_t *const nand_hw = (spi_hw_t *)SPI_LL_REG_BASE(NAND_SPI);
 static bool nand_spi_initialized;
 static bool nand_spi_fault;
 #ifdef ATOMCAM_NAND_READ_DIAG
-#include "nand_diag_frame.h"
-static unsigned diag_crc_errors, diag_timeouts, diag_r1_count;
+static unsigned diag_timeouts, diag_r1_count;
 static uint8_t diag_r1_bytes[8], diag_previous;
 static bool diag_early, diag_align_rx;
 #endif
@@ -239,8 +240,7 @@ static bk_err_t nand_spi_init(void)
     return BK_OK;
 }
 
-#if defined(ATOMCAM_SPI1_SCOPE) || defined(ATOMCAM_NAND_READ_DIAG)
-/* Fixed MOSI source shared by the two mutually exclusive diagnostic builds.
+/* Fixed MOSI source for sector reads and the scope build.
  * The SDK duplex API waits forever on semaphores; poll with a deadline. */
 static dma_id_t nand_tx_dma_init(void)
 {
@@ -270,8 +270,6 @@ release:
     bk_dma_free(DMA_DEV_GSPI1, id);
     return DMA_ID_MAX;
 }
-
-#endif
 
 #ifdef ATOMCAM_SPI1_SCOPE
 #define SCOPE_BYTES 4092u
@@ -513,8 +511,12 @@ static uint32_t nand_spi_read_u32(void)
     return value;
 }
 
+static dma_id_t nand_tx = DMA_ID_MAX, nand_rx = DMA_ID_MAX;
+static nand_diag_pending_t nand_pending;
+static uint16_t nand_crc_table[256];
+static unsigned nand_crc_errors;
+static bool nand_pipe;
 #ifdef ATOMCAM_NAND_READ_DIAG
-static dma_id_t diag_tx = DMA_ID_MAX, diag_rx = DMA_ID_MAX;
 #define DIAG_BLOCKS  4u
 static uint8_t diag_buf[DIAG_BLOCKS * SECTOR_SIZE] __attribute__((aligned(32)));
 #define DIAG_SEQ_BLOCKS 32u
@@ -522,29 +524,40 @@ static uint8_t diag_seq_buf[DIAG_SEQ_BLOCKS * SECTOR_SIZE] __attribute__((aligne
 static uint8_t diag_seq_ref[DIAG_SEQ_BLOCKS * SECTOR_SIZE];
 enum diag_path { DIAG_POLL, DIAG_DMA, DIAG_FAST, DIAG_BURST };
 static enum diag_path diag_path;
-static bool diag_timing, diag_pipe;
-static nand_diag_pending_t diag_pending;
-static uint16_t diag_crc_table[256];
+static bool diag_timing;
 static struct {
     unsigned blocks, count[3], idle_bytes[3], overlap, drained;
     uint64_t wait_us[3], token, payload, align, crc;
 } diag_times;
+#else
+/* FatFs may supply unaligned or external memory. Only DMA to private SRAM;
+ * alternate slots so the CPU can verify and copy the preceding sector. */
+static uint8_t nand_slots[2][SECTOR_SIZE] __attribute__((aligned(32)));
+#endif
 
-static void diag_dma_release(void)
+static bool nand_finish_pending(void)
 {
-    if (diag_rx != DMA_ID_MAX) {
-        bk_dma_deinit(diag_rx);
-        bk_dma_free(DMA_DEV_GSPI1_RX, diag_rx);
-        diag_rx = DMA_ID_MAX;
+    if (nand_diag_verify_pending(&nand_pending, nand_crc_table)) return true;
+    ++nand_crc_errors;
+    BK_LOGW(TAG, "SD NAND DMA sector CRC mismatch\r\n");
+    return false;
+}
+
+static void nand_dma_release(void)
+{
+    if (nand_rx != DMA_ID_MAX) {
+        bk_dma_deinit(nand_rx);
+        bk_dma_free(DMA_DEV_GSPI1_RX, nand_rx);
+        nand_rx = DMA_ID_MAX;
     }
-    if (diag_tx != DMA_ID_MAX) {
-        bk_dma_deinit(diag_tx);
-        bk_dma_free(DMA_DEV_GSPI1, diag_tx);
-        diag_tx = DMA_ID_MAX;
+    if (nand_tx != DMA_ID_MAX) {
+        bk_dma_deinit(nand_tx);
+        bk_dma_free(DMA_DEV_GSPI1, nand_tx);
+        nand_tx = DMA_ID_MAX;
     }
 }
 
-static bool diag_dma_init(uint8_t *first)
+static bool nand_dma_init(uint8_t *first)
 {
     const dma_config_t config = {
         .mode = DMA_WORK_MODE_SINGLE,
@@ -554,27 +567,28 @@ static bool diag_dma_init(uint8_t *first)
                 .addr_inc_en = DMA_ADDR_INC_ENABLE, .start_addr = (uint32_t)first,
                 .end_addr = (uint32_t)first + SECTOR_SIZE},
     };
-    diag_tx = nand_tx_dma_init();
-    if (diag_tx == DMA_ID_MAX) return false;
-    diag_rx = bk_dma_alloc(DMA_DEV_GSPI1_RX);
-    if (diag_rx == DMA_ID_MAX) goto fail;
-    if (bk_dma_init(diag_rx, &config) != BK_OK) {
-        bk_dma_free(DMA_DEV_GSPI1_RX, diag_rx);
-        diag_rx = DMA_ID_MAX;
+    nand_tx = nand_tx_dma_init();
+    if (nand_tx == DMA_ID_MAX) return false;
+    nand_rx = bk_dma_alloc(DMA_DEV_GSPI1_RX);
+    if (nand_rx == DMA_ID_MAX) goto fail;
+    if (bk_dma_init(nand_rx, &config) != BK_OK) {
+        bk_dma_free(DMA_DEV_GSPI1_RX, nand_rx);
+        nand_rx = DMA_ID_MAX;
         goto fail;
     }
 #if CONFIG_SPE
-    if (bk_dma_set_src_sec_attr(diag_rx, DMA_ATTR_SEC) != BK_OK ||
-        bk_dma_set_dest_sec_attr(diag_rx, DMA_ATTR_SEC) != BK_OK) goto fail;
+    if (bk_dma_set_src_sec_attr(nand_rx, DMA_ATTR_SEC) != BK_OK ||
+        bk_dma_set_dest_sec_attr(nand_rx, DMA_ATTR_SEC) != BK_OK) goto fail;
 #endif
-    BK_LOGI(TAG, "NAND-RO duplex DMA TX=%u RX=%u sector=%u B\r\n",
-            (unsigned)diag_tx, (unsigned)diag_rx, SECTOR_SIZE);
+    BK_LOGI(TAG, "SD NAND duplex DMA TX=%u RX=%u sector=%u B\r\n",
+            (unsigned)nand_tx, (unsigned)nand_rx, SECTOR_SIZE);
     return true;
 fail:
-    diag_dma_release();
+    nand_dma_release();
     return false;
 }
 
+#ifdef ATOMCAM_NAND_READ_DIAG
 /* Poll in batches, but stop decoding at the token. Complete the raw prefix
  * to a cache line so the remaining DMA destination stays aligned. */
 static bool diag_raw_read(uint8_t *dst, unsigned count)
@@ -589,8 +603,10 @@ static bool diag_raw_read(uint8_t *dst, unsigned count)
 #define DIAG_TOKEN_BATCH 16u
 _Static_assert(DIAG_TOKEN_BATCH <= NAND_SPI_BURST && NAND_SPI_BURST == 32, "DMA prefix alignment");
 
+#endif
+
 /* Arm RX before generating clocks; DMA TX completion alone is not wire idle. */
-static bool diag_dma_sector(uint8_t *data, unsigned bytes)
+static bool nand_dma_sector(uint8_t *data, unsigned bytes)
 {
     spi_ll_clear_tx_fifo(nand_hw);
     spi_ll_clear_rx_fifo(nand_hw);
@@ -604,17 +620,19 @@ static bool diag_dma_sector(uint8_t *data, unsigned bytes)
     flush_dcache(data, bytes);
 #endif
     bool ok = !nand_spi_fault && !bk_gpio_get_output(NAND_CS) &&
-              bk_dma_set_dest_start_addr(diag_rx, (uint32_t)data) == BK_OK &&
-              bk_dma_set_transfer_len(diag_rx, bytes) == BK_OK &&
-              bk_dma_set_transfer_len(diag_tx, bytes) == BK_OK &&
-              bk_dma_start(diag_rx) == BK_OK && bk_dma_start(diag_tx) == BK_OK;
+              bk_dma_set_dest_start_addr(nand_rx, (uint32_t)data) == BK_OK &&
+              bk_dma_set_transfer_len(nand_rx, bytes) == BK_OK &&
+              bk_dma_set_transfer_len(nand_tx, bytes) == BK_OK &&
+              bk_dma_start(nand_rx) == BK_OK && bk_dma_start(nand_tx) == BK_OK;
     uint32_t start = rtos_get_time();
     if (ok) spi_ll_enable_tx_rx(nand_hw);
-    if (ok && diag_pipe && diag_pending.data) {
+    if (ok && nand_pipe && nand_pending.data) {
         /* Previous and current sectors occupy separate cache lines. Even on
          * a bad CRC, finish the in-flight DMA and trailer before CMD12. */
-        if (!nand_diag_verify_pending(&diag_pending, diag_crc_table)) ++diag_crc_errors;
+        (void)nand_finish_pending();
+#ifdef ATOMCAM_NAND_READ_DIAG
         ++diag_times.overlap;
+#endif
     }
     while (ok) {
         bool expired = rtos_get_time() - start >= NAND_SPI_TIMEOUT_MS;
@@ -625,20 +643,22 @@ static bool diag_dma_sector(uint8_t *data, unsigned bytes)
             break;
         }
         if (spi_ll_is_tx_finish_int_triggered(nand_hw, status) &&
-            !bk_dma_get_enable_status(diag_rx) && !bk_dma_get_enable_status(diag_tx)) break;
+            !bk_dma_get_enable_status(nand_rx) && !bk_dma_get_enable_status(nand_tx)) break;
         if (expired) {
+#ifdef ATOMCAM_NAND_READ_DIAG
             ++diag_timeouts;
+#endif
             ok = false;
         }
     }
     spi_ll_disable_tx(nand_hw);
     spi_ll_disable_rx(nand_hw);
-    if (!ok) BK_LOGE(TAG, "NAND-RO DMA failed status=%08lx remaining TX=%lu RX=%lu\r\n",
+    if (!ok) BK_LOGE(TAG, "SD NAND DMA failed status=%08lx remaining TX=%lu RX=%lu\r\n",
                      (unsigned long)spi_ll_get_interrupt_status(nand_hw),
-                     (unsigned long)bk_dma_get_remain_len(diag_tx),
-                     (unsigned long)bk_dma_get_remain_len(diag_rx));
-    if (bk_dma_stop(diag_tx) != BK_OK) ok = false;
-    if (bk_dma_stop(diag_rx) != BK_OK) ok = false;
+                     (unsigned long)bk_dma_get_remain_len(nand_tx),
+                     (unsigned long)bk_dma_get_remain_len(nand_rx));
+    if (bk_dma_stop(nand_tx) != BK_OK) ok = false;
+    if (bk_dma_stop(nand_rx) != BK_OK) ok = false;
     if (!ok) {
         nand_spi_fault = true;
         return false;
@@ -646,6 +666,7 @@ static bool diag_dma_sector(uint8_t *data, unsigned bytes)
 #if CONFIG_CACHE_ENABLE
     flush_dcache(data, bytes);
 #endif
+#ifdef ATOMCAM_NAND_READ_DIAG
     if (diag_path == DIAG_DMA && diag_align_rx) {
         uint64_t start_us = bk_aon_rtc_get_us();
         /* Preserve the token's carry and leave the last raw bit for CRC. */
@@ -653,7 +674,21 @@ static bool diag_dma_sector(uint8_t *data, unsigned bytes)
             data[i] = nand_diag_realign(&diag_previous, data[i]);
         diag_times.align += bk_aon_rtc_get_us() - start_us;
     }
+#endif
     return true;
+}
+
+#ifndef ATOMCAM_NAND_READ_DIAG
+static bool nand_ds_sector(uint8_t cmd, uint8_t *dst)
+{
+    uint8_t *slot = nand_slots[nand_pending.data == nand_slots[0]];
+    uint8_t trailer[2];
+    if (!nand_dma_sector(slot, SECTOR_SIZE) || !nand_spi_transfer(NULL, trailer, 2)) return false;
+    if (nand_crc_errors) return false; /* Previous sector failed during DMA. */
+    nand_diag_defer(&nand_pending, slot, NULL);
+    nand_pending.wire = (uint16_t)((trailer[0] << 8) | trailer[1]);
+    nand_pending.dst = dst;
+    return cmd == 18 || nand_finish_pending();
 }
 #endif
 
@@ -696,20 +731,24 @@ static bool nand_read_block(uint8_t cmd, uint8_t *data, unsigned len)
             if (!diag_raw_read(data + prefix, NAND_SPI_BURST - prefix)) return false;
             prefix = NAND_SPI_BURST;
         }
-        if (!diag_dma_sector(data + prefix, len - prefix)) return false;
+        if (!nand_dma_sector(data + prefix, len - prefix)) return false;
     } else if (!nand_spi_transfer(NULL, data, len)) return false;
 #else
+    if (nand_rx != DMA_ID_MAX && len == SECTOR_SIZE && (cmd == 17 || cmd == 18)) {
+        if (cmd == 17) nand_crc_errors = 0;
+        return nand_ds_sector(cmd, data);
+    }
     if (!nand_spi_transfer(NULL, data, len)) return false;
 #endif
     uint16_t crc = 0;
 #ifdef ATOMCAM_NAND_READ_DIAG
     uint64_t t2 = diag_timing ? bk_aon_rtc_get_us() : 0;
     bool fused = dma && (diag_path == DIAG_FAST || diag_path == DIAG_BURST);
-    if (diag_pipe) {
-        nand_diag_defer(&diag_pending, data, diag_align_rx ? &diag_previous : NULL);
+    if (nand_pipe) {
+        nand_diag_defer(&nand_pending, data, diag_align_rx ? &diag_previous : NULL);
     } else if (fused) {
         /* Finish before reading the trailer: its MSB is in the DMA buffer. */
-        crc = nand_diag_finish_sector(data, diag_align_rx ? &diag_previous : NULL, diag_crc_table);
+        crc = nand_diag_finish_sector(data, diag_align_rx ? &diag_previous : NULL, nand_crc_table);
     }
 #endif
     if (!nand_spi_transfer(NULL, trailer, sizeof(trailer))) return false;
@@ -734,14 +773,14 @@ static bool nand_read_block(uint8_t cmd, uint8_t *data, unsigned len)
 #endif
     uint16_t wire_crc = (uint16_t)((trailer[0] << 8) | trailer[1]);
 #ifdef ATOMCAM_NAND_READ_DIAG
-    if (diag_pipe) {
-        diag_pending.wire = wire_crc;
-        return diag_crc_errors == 0;
+    if (nand_pipe) {
+        nand_pending.wire = wire_crc;
+        return nand_crc_errors == 0;
     }
 #endif
     if (crc != wire_crc) {
 #ifdef ATOMCAM_NAND_READ_DIAG
-        ++diag_crc_errors;
+        ++nand_crc_errors;
 #endif
         BK_LOGW(TAG, "onboard SD NAND CMD%u data CRC mismatch\r\n", (unsigned)cmd);
         return false;
@@ -788,6 +827,11 @@ static uint32_t nand_csd_sectors(const uint8_t csd[SD_REG_BYTES])
 static uint32_t init_onboard_nand(bool conservative)
 {
     data_clock_hz[DISK_NAND] = 0;
+#ifndef ATOMCAM_NAND_READ_DIAG
+    nand_dma_release(); /* Always establish the reference with polling. */
+    nand_pipe = false;
+    nand_pending.data = NULL;
+#endif
     bk_err_t ret = nand_spi_init();
     if (ret != BK_OK) {
         BK_LOGW(TAG, "onboard SD NAND SPI1 setup failed: %d\r\n", (int)ret);
@@ -897,7 +941,7 @@ static uint32_t init_onboard_nand(bool conservative)
     /* A cold-start retry uses only the fixed crystal, not the shared APLL. */
     bool apll = !conservative && bk_spi_set_baud_rate(NAND_SPI, 40000000u) == BK_OK;
     unsigned selected = 0, last = 0;
-    for (unsigned target = conservative ? 13000000u : 40000000u; target >= 5000000u; target -= 5000000u) {
+    for (unsigned target = conservative ? 13000000u : NAND_SPI_DS_HZ; target >= 5000000u; target -= 5000000u) {
         unsigned hz = nand_spi_set_ceiling(target, apll);
         if (hz == last) continue; /* Adjacent targets can map to the same divider. */
         last = hz;
@@ -921,6 +965,20 @@ static uint32_t init_onboard_nand(bool conservative)
     }
     BK_LOGI(TAG, "SD NAND SPI1 burst=%u bytes, poll timeout=%u ms\r\n",
             NAND_SPI_BURST, NAND_SPI_TIMEOUT_MS);
+#ifndef ATOMCAM_NAND_READ_DIAG
+    if (selected == NAND_SPI_DS_HZ && nand_dma_init(nand_slots[0])) {
+        nand_diag_crc_table(nand_crc_table);
+        if (!nand_read_data(17, 0, probe_readback, SECTOR_SIZE) ||
+            memcmp(probe_reference, probe_readback, SECTOR_SIZE)) {
+            BK_LOGW(TAG, "SD NAND DMA reference failed; aborting probe\r\n");
+            nand_dma_release();
+            return 0;
+        }
+        nand_pipe = true;
+    }
+    BK_LOGI(TAG, "SD NAND DS SCK=%u Hz read=%s write=POLL\r\n",
+            selected, nand_pipe ? "DMA+PIPE" : "POLL");
+#endif
     data_clock_hz[DISK_NAND] = selected;
     BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
             (unsigned)cid[0], (unsigned long)ocr, (unsigned long)sectors, selected);
@@ -938,6 +996,9 @@ static uint32_t nand_address(LBA_t sector)
 
 static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
 {
+#ifndef ATOMCAM_NAND_READ_DIAG
+    nand_crc_errors = 0;
+#endif
     ++nand_stats.cmd18;
     uint8_t r1 = nand_spi_cmd(18, nand_address(sector));
     if (r1 != 0 && r1 != 0xFF) {
@@ -954,16 +1015,16 @@ static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
     UINT done = 0;
     while (r1 == 0 && done < count && !io_expired() &&
            nand_read_block(18, data + done * SECTOR_SIZE, SECTOR_SIZE)) ++done;
+    if (nand_pipe) {
+        if (done == count) {
 #ifdef ATOMCAM_NAND_READ_DIAG
-    if (diag_pipe) {
-        if (done == count && diag_pending.data) {
             ++diag_times.drained;
-            if (!nand_diag_verify_pending(&diag_pending, diag_crc_table)) ++diag_crc_errors;
+#endif
+            (void)nand_finish_pending();
         }
         /* Discard an incomplete sector on a token, trailer or DMA error. */
-        diag_pending.data = NULL;
+        nand_pending.data = NULL;
     }
-#endif
     nand_stats.read_multi_blocks += done;
     /* A missing R1 may also mean the card entered streaming mode. Always
      * try to stop, even after CRC/token failure or a cooperative deadline. */
@@ -976,12 +1037,10 @@ static DRESULT nand_read_batch(LBA_t sector, uint8_t *data, UINT count)
                 (unsigned long)sector, (unsigned)stop_r1);
         return RES_ERROR;
     }
-#ifdef ATOMCAM_NAND_READ_DIAG
-    if (diag_pipe && diag_crc_errors) {
-        BK_LOGW(TAG, "NAND-RO PIPE CRC failure batch LBA=%lu completed=%u\r\n", (unsigned long)sector, done);
+    if (nand_pipe && nand_crc_errors) {
+        BK_LOGW(TAG, "SD NAND PIPE CRC failure batch LBA=%lu completed=%u\r\n", (unsigned long)sector, done);
         return RES_ERROR;
     }
-#endif
     if (done != count) {
         BK_LOGW(TAG, "SD NAND CMD18 incomplete LBA=%lu blocks=%u/%u R1=0x%02x\r\n",
                 (unsigned long)sector, done, count, (unsigned)r1);
@@ -1110,7 +1169,7 @@ static bool diag_pass(unsigned khz, unsigned div, uint32_t cal, enum diag_path p
               nand_hw->ctrl.clk_rate == div && sys_ll_get_ana_reg26_value() == cal;
     BK_LOGI(TAG, "NAND-RO target=%u kHz CAL=0x%08lx DIV=%u regs=%s\r\n",
             khz, (unsigned long)cal, div, ok ? "OK" : "FAIL");
-    diag_crc_errors = diag_timeouts = 0;
+    nand_crc_errors = diag_timeouts = 0;
     unsigned singles = 0, multi = 0, mismatches = 0;
     memset(&diag_times, 0, sizeof(diag_times));
     diag_path = path;
@@ -1148,7 +1207,7 @@ static bool diag_pass(unsigned khz, unsigned div, uint32_t cal, enum diag_path p
     static const char *const modes[] = {"POLL", "DMA", "FAST", "BURST"};
     const char *mode = modes[path];
     BK_LOGI(TAG, "NAND-RO %s %u kHz %s CMD17=%u CMD18_blocks=%u CRC=%u SPI_timeout=%u mismatch=%u %u KiB/s\r\n",
-            mode, khz, ok ? "PASS" : "FAIL", singles, multi, diag_crc_errors, diag_timeouts, mismatches, kib_s);
+            mode, khz, ok ? "PASS" : "FAIL", singles, multi, nand_crc_errors, diag_timeouts, mismatches, kib_s);
     unsigned n = diag_times.blocks;
     if (n) BK_LOGI(TAG, "NAND-RO %s avg_us/block token=%u payload=%u dma_align=%u crc_rx_calc=%u total=%u\r\n",
                    mode, (unsigned)(diag_times.token / n), (unsigned)(diag_times.payload / n),
@@ -1174,11 +1233,11 @@ static bool diag_sequential(unsigned khz, bool pipe)
     for (unsigned d = pipe ? 1 : 0; d < sizeof(depths) / sizeof(depths[0]); ++d) {
         unsigned depth = depths[d], done = 0, mismatch = 0;
         bool ok = true;
-        diag_crc_errors = diag_timeouts = 0;
+        nand_crc_errors = diag_timeouts = 0;
         memset(&diag_times, 0, sizeof(diag_times));
         diag_path = DIAG_FAST;
-        diag_pipe = pipe;
-        diag_pending.data = NULL;
+        nand_pipe = pipe;
+        nand_pending.data = NULL;
         diag_timing = true;
         uint64_t started = bk_aon_rtc_get_us();
         for (unsigned pass = 0; ok && pass < 8; ++pass) {
@@ -1197,7 +1256,7 @@ static bool diag_sequential(unsigned khz, bool pipe)
             }
         }
         uint64_t us = bk_aon_rtc_get_us() - started;
-        diag_timing = diag_pipe = false;
+        diag_timing = nand_pipe = false;
         diag_path = DIAG_POLL;
         if (pipe) {
             BK_LOGI(TAG, "NAND-RO PIPE checks during_DMA=%u final=%u\r\n", diag_times.overlap, diag_times.drained);
@@ -1206,7 +1265,7 @@ static bool diag_sequential(unsigned khz, bool pipe)
         unsigned first = depth == 1 ? 0 : 1;
         unsigned n = diag_times.count[first], m = diag_times.count[2];
         BK_LOGI(TAG, "NAND-RO %s %u kHz depth=%u %s blocks=%u CRC=%u SPI_timeout=%u mismatch=%u %u KiB/s\r\n",
-                mode, khz, depth, ok ? "PASS" : "FAIL", done, diag_crc_errors, diag_timeouts, mismatch,
+                mode, khz, depth, ok ? "PASS" : "FAIL", done, nand_crc_errors, diag_timeouts, mismatch,
                 us ? (unsigned)(done * 500000ull / us) : 0);
         if (!ok) return false;
         BK_LOGI(TAG, "NAND-RO %s avg_us/block first_token=%u next_token=%u %s=%u %s=%u total=%u\r\n",
@@ -1262,11 +1321,11 @@ void atomcam_nand_read_diag(void)
         BK_LOGE(TAG, "NAND-RO boot alignment unconfirmed; power cycle required\r\n");
         goto restore;
     }
-    if (!diag_dma_init(diag_buf)) {
+    if (!nand_dma_init(diag_buf)) {
         BK_LOGE(TAG, "NAND-RO DMA setup failed; stop\r\n");
         goto restore;
     }
-    nand_diag_crc_table(diag_crc_table);
+    nand_diag_crc_table(nand_crc_table);
     bool baseline = diag_compare(24576, 2, 0x8973CA6F);
     bool safe = !nand_stream_unknown && !nand_spi_fault;
     (void)nand_spi_set_ceiling(6500000u, false);
@@ -1299,7 +1358,7 @@ void atomcam_nand_read_diag(void)
     if (diag_early || !baseline)
         BK_LOGW(TAG, "NAND-RO original DS read state not restored; power cycle before reuse\r\n");
 restore:
-    diag_dma_release();
+    nand_dma_release();
     diag_early = false;
     (void)nand_spi_set_ceiling(NAND_SPI_INIT_HZ, false);
     scope_apll(cal, cfg);
