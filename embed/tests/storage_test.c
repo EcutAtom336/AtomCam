@@ -1,6 +1,7 @@
 /* Host-only FatFs RAM disks. Build command in embed/README.md. */
 #include "photo_id.h"
 #include "sd_crc.h"
+#include "nand_write_window.h"
 #include "diskio.h"
 
 #include <assert.h>
@@ -11,6 +12,8 @@
 static BYTE media[2][SECTORS][512];
 static FATFS fs[2];
 static bool fail_write, nand_offline;
+static nand_write_window_t window;
+static unsigned eligible;
 
 atomcam_storage_volume_status_t atomcam_storage_volume(unsigned drive, const FATFS **out)
 {
@@ -30,6 +33,12 @@ DRESULT disk_read(BYTE d, BYTE *data, LBA_t sector, UINT count)
 DRESULT disk_write(BYTE d, const BYTE *data, LBA_t sector, UINT count)
 {
     assert(d < 2 && sector < SECTORS && count <= SECTORS - sector);
+    for (UINT i = 0; i < count; ++i) {
+        if (nand_window_sector(&window, data + i * 512u, count > 1)) {
+            assert(d == 0);
+            ++eligible;
+        }
+    }
     if (fail_write && d == 0) return RES_ERROR;
     memcpy(media[d][sector], data, count * 512u);
     return RES_OK;
@@ -84,9 +93,43 @@ static void expect(unsigned d, unsigned expected)
     assert(id == expected);
 }
 
+static void check_write_window(void)
+{
+    static BYTE buf[16384 + 38];
+    window = (nand_write_window_t){buf + 1, 16384 + 37};
+    assert(!nand_window_sector(&window, buf, true));
+    assert(!nand_window_sector(&window, buf + 1, false));
+    assert(nand_window_sector(&window, buf + 1 + 31 * 512, true));
+    assert(!nand_window_sector(&window, buf + 1 + 16384, true));
+    window = (nand_write_window_t){0};
+    for (unsigned d = 0; d < 2; ++d) {
+        BYTE work[512];
+        MKFS_PARM opt = {.fmt = FM_FAT | FM_SFD, .au_size = 4096};
+        assert(f_mkfs(volume[d], &opt, work, sizeof(work)) == FR_OK);
+        assert(f_mount(&fs[d], volume[d], 1) == FR_OK);
+        const char *path = d ? "1:/TEST.TMP" : "0:/TEST.TMP";
+        FIL file;
+        UINT n;
+        assert(f_open(&file, path, FA_WRITE | FA_CREATE_NEW) == FR_OK);
+        eligible = 0;
+        assert(nand_window_write(&window, &fs[0], &file, buf + 1, 16384 + 37, &n) == FR_OK);
+        assert(n == 16384 + 37 && !window.base && window.bytes == 0);
+        assert(f_sync(&file) == FR_OK && eligible == (d ? 0u : 32u));
+        if (!d) {
+            fail_write = true;
+            assert(nand_window_write(&window, &fs[0], &file, buf, 16384, &n) != FR_OK);
+            assert(!window.base && window.bytes == 0);
+            fail_write = false;
+        }
+        (void)f_close(&file);
+        assert(f_mount(NULL, volume[d], 0) == FR_OK);
+    }
+}
+
 int main(void)
 {
     check_crc();
+    check_write_window();
     mount_disk(0, true);
     mount_disk(1, true);
     touch("0:/photo/IMG99999.BMP");

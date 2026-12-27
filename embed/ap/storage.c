@@ -24,6 +24,7 @@
 #include "sys_ll.h"
 #endif
 #include "nand_diag_frame.h"
+#include "nand_write_window.h"
 #include <driver/dma.h>
 #if CONFIG_CACHE_ENABLE
 #include "cache.h"
@@ -243,12 +244,12 @@ static bk_err_t nand_spi_init(void)
 /* Keep read clocks independent of the previous write payload. The scope
  * sends longer transfers and needs its original fixed dummy word. */
 #if !defined(ATOMCAM_SPI1_SCOPE) && !defined(ATOMCAM_NAND_READ_DIAG)
-#define NAND_BENCH_TX_DMA 1
+#define NAND_DATA_TX_DMA 1
 static uint8_t nand_ff[SECTOR_SIZE] __attribute__((aligned(32)));
 #endif
 static dma_id_t nand_tx_dma_init(void)
 {
-#ifdef NAND_BENCH_TX_DMA
+#ifdef NAND_DATA_TX_DMA
     memset(nand_ff, 0xff, sizeof(nand_ff));
 #if CONFIG_CACHE_ENABLE
     flush_dcache(nand_ff, sizeof(nand_ff));
@@ -262,7 +263,7 @@ static dma_id_t nand_tx_dma_init(void)
     const dma_config_t config = {
         .mode = DMA_WORK_MODE_SINGLE,
         .src = {.dev = DMA_DEV_DTCM, .width = DMA_DATA_WIDTH_32BITS,
-#ifdef NAND_BENCH_TX_DMA
+#ifdef NAND_DATA_TX_DMA
                 .addr_inc_en = DMA_ADDR_INC_ENABLE, .start_addr = (uint32_t)nand_ff,
                 .end_addr = (uint32_t)nand_ff + SECTOR_SIZE},
 #else
@@ -624,7 +625,7 @@ _Static_assert(DIAG_TOKEN_BATCH <= NAND_SPI_BURST && NAND_SPI_BURST == 32, "DMA 
 /* Arm RX before generating clocks; DMA TX completion alone is not wire idle. */
 static bool nand_dma_sector(uint8_t *data, unsigned bytes, uint16_t *write_crc)
 {
-#ifdef NAND_BENCH_TX_DMA
+#ifdef NAND_DATA_TX_DMA
     const uint8_t *src = write_crc ? nand_slots[1] : nand_ff;
     if (bytes != SECTOR_SIZE || bk_dma_set_src_addr(nand_tx, (uint32_t)src,
                                                     (uint32_t)src + bytes) != BK_OK) {
@@ -652,7 +653,7 @@ static bool nand_dma_sector(uint8_t *data, unsigned bytes, uint16_t *write_crc)
               bk_dma_start(nand_rx) == BK_OK && bk_dma_start(nand_tx) == BK_OK;
     uint32_t start = rtos_get_time();
     if (ok) spi_ll_enable_tx_rx(nand_hw);
-#ifdef NAND_BENCH_TX_DMA
+#ifdef NAND_DATA_TX_DMA
     /* Both DMA and CPU only read the frozen TX slot. With NULL carry the
      * CRC routine never modifies it. Send the trailer only after wire idle. */
     if (ok && write_crc)
@@ -1008,8 +1009,9 @@ static uint32_t init_onboard_nand(bool conservative)
         }
         nand_pipe = true;
     }
-    BK_LOGI(TAG, "SD NAND DS SCK=%u Hz read=%s write=POLL\r\n",
-            selected, nand_pipe ? "DMA+PIPE" : "POLL");
+    BK_LOGI(TAG, "SD NAND DS SCK=%u Hz read=%s write=%s\r\n",
+            selected, nand_pipe ? "DMA+PIPE" : "POLL",
+            nand_pipe ? "JPEG/F3 CMD25 DMA+CRC, other POLL" : "POLL");
 #endif
     data_clock_hz[DISK_NAND] = selected;
     BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
@@ -1413,14 +1415,11 @@ static bool nand_program_ready(bool cleanup)
     return ready;
 }
 
-/* Only direct sectors of the F3 write buffer qualify. FatFs metadata and
- * all other files stay on polling even while the benchmark holds the lock. */
-static const void *nand_bench_base;
-static unsigned nand_bench_size;
-void atomcam_nand_bench_buffer(const void *data, unsigned size)
+static nand_write_window_t nand_window;
+
+FRESULT atomcam_storage_write_data(FIL *file, const void *src, UINT bytes, UINT *written)
 {
-    nand_bench_base = data;
-    nand_bench_size = size;
+    return nand_window_write(&nand_window, &volumes[DISK_NAND], file, src, bytes, written);
 }
 
 /* Keep CS low through data response and card busy. */
@@ -1428,9 +1427,9 @@ static bool nand_write_block(uint8_t token, const uint8_t *data, uint8_t *respon
 {
     uint16_t crc = 0;
     bool dma = false;
-#ifdef NAND_BENCH_TX_DMA
-    dma = nand_pipe && !nand_pending.data && nand_bench_base && nand_bench_size >= SECTOR_SIZE &&
-          (uintptr_t)data - (uintptr_t)nand_bench_base <= nand_bench_size - SECTOR_SIZE;
+#ifdef NAND_DATA_TX_DMA
+    dma = nand_pipe && !nand_pending.data &&
+          nand_window_sector(&nand_window, data, token == SD_MULTI_WRITE_START);
     if (dma) {
         /* With storage locked and no read pending, reuse both read slots:
          * one immutable TX snapshot, one sink to drain the full RX FIFO. */
@@ -1446,7 +1445,7 @@ static bool nand_write_block(uint8_t token, const uint8_t *data, uint8_t *respon
     const uint8_t prefix[] = {0xFF, token};
     *response = 0xFF;
     if (!nand_spi_transfer(prefix, NULL, sizeof(prefix))) return false;
-#ifdef NAND_BENCH_TX_DMA
+#ifdef NAND_DATA_TX_DMA
     if (dma) {
         if (!nand_dma_sector(nand_slots[0], SECTOR_SIZE, &crc)) {
             nand_stream_unknown = true; /* Never replay a partial CMD24/25. */

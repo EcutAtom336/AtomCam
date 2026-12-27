@@ -25,7 +25,7 @@ static bool initialized;
 static FRESULT write_all(FIL *file, const void *data, UINT bytes)
 {
     UINT written = 0;
-    FRESULT ret = f_write(file, data, bytes, &written);
+    FRESULT ret = atomcam_storage_write_data(file, data, bytes, &written);
     if (ret == FR_OK && written != bytes) return FR_DENIED; /* e.g. disk full */
     return ret;
 }
@@ -241,6 +241,8 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
                 (unsigned)stats.cmd24, (unsigned)stats.cmd25, (unsigned)stats.acmd23,
                 (unsigned)stats.multi_blocks, blocks,
                 blocks ? (unsigned)(100u * stats.multi_blocks / blocks) : 0, avg / 100, avg % 100);
+        BK_LOGI(TAG, "NAND JPEG CMD25 DMA blocks=%u, full JPEG sectors=%u, tail=%u B\r\n",
+                (unsigned)stats.dma_write_blocks, (unsigned)(bytes / 512u), (unsigned)(bytes % 512u));
         BK_LOGI(TAG, "NAND busy us: data=%u stop=%u max=%u bins[<100/500/1k/5k/20k/rest]=%u/%u/%u/%u/%u/%u\r\n",
                 (unsigned)stats.data_busy_us, (unsigned)stats.stop_busy_us, (unsigned)stats.max_busy_us,
                 stats.waits[0], stats.waits[1], stats.waits[2], stats.waits[3], stats.waits[4], stats.waits[5]);

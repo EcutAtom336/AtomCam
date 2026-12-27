@@ -100,11 +100,9 @@ static int run_pass(unsigned drive, unsigned pass, uint8_t *data, uint32_t *late
             expected = crc_update(expected, data, block);
             prepare_us += now_us() - prep;
         }
-        if (!drive) atomcam_nand_bench_buffer(data, block);
         uint32_t t = now_us();
-        ret = f_write(&file, data, block, &n);
+        ret = atomcam_storage_write_data(&file, data, block, &n);
         latency[i] = now_us() - t;
-        if (!drive) atomcam_nand_bench_buffer(NULL, 0);
         write_us += latency[i];
         if (ret != FR_OK || n != block) goto cleanup;
         if (i + 1 == count || (periodic && ((i + 1) * block) % MIB == 0)) {
