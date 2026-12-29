@@ -1,5 +1,7 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 static inline unsigned photo_clip(int value)
 {
@@ -36,15 +38,26 @@ static inline void camera_pick_strip(uint32_t *dst, const uint32_t *bank,
 }
 
 /* BK JPEG input SRAM uses Cr,Y1,Cb,Y0 in ascending addresses. The
- * selected pixels alternate even/odd because the horizontal step is 5. */
-static inline void camera_convert_samples(uint32_t *dst, const uint32_t *src, unsigned width)
+ * step is 5 or 1, so the chosen pixels always alternate even/odd. */
+static inline void camera_convert_row(uint32_t *dst, const uint32_t *src, unsigned width,
+                                      bool packed, uint8_t *luma)
 {
     for (unsigned x = 0; x < width; x += 2) {
-        uint32_t a = src[x], b = src[x + 1];
+        uint32_t a = *src++, b = packed ? a : *src++;
+        if (luma) {
+            luma[x] = a >> 24;
+            luma[x + 1] = b >> 8;
+        }
         uint32_t left = photo_rgb565(a >> 24, (a >> 16) & 255, a & 255);
         uint32_t right = photo_rgb565((b >> 8) & 255, (b >> 16) & 255, b & 255);
         dst[x / 2] = left | (right << 16);
     }
+}
+
+/* The normal view needs neither packed-pair selection nor a luminance ring. */
+static inline void camera_convert_samples(uint32_t *dst, const uint32_t *src, unsigned width)
+{
+    camera_convert_row(dst, src, width, false, NULL);
 }
 
 static inline uint16_t camera_pixel(const uint8_t *row, unsigned x)

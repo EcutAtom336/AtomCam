@@ -51,7 +51,7 @@
 | 页面 | 操作 |
 |---|---|
 | Home | 方向键移动，确定打开入口；短按快门松开进入 Camera，长按约 1 秒后松开进入深睡，再按快门唤醒 |
-| Camera | F1（确定）切换拍照/录像。短按快门拍照或开始录像，录像中短按抓拍、长按约 1 秒停止并保存；未录像时长按返回 Home。等待保存结束再关机或拔卡 |
+| Camera | 1× 时 F1（确定）切换拍照/录像。上键开关对焦峰值，左右调灵敏度；下键进入 5×，方向键移动，短按确定回中心，长按下键 1 秒退出放大。短按快门拍照或开始录像，录像中短按抓拍、长按约 1 秒停止并保存；未录像时长按返回 Home。等待保存结束再关机或拔卡 |
 | Gallery | 硬件解码 JPEG 照片和缩略图，兼容 24 位非压缩 BMP，照片可确认后删除。选择 VIDEO 按 F1 打开首帧，F1 播放/暂停，左右跳转约 10 秒，上下切换文件，快门返回 |
 | Files | 确定打开盘符或文件夹；短按快门返回上一级，长按回 Home。每目录最多列出 48 项 |
 | Settings | 选择照片和录像保存盘；左右切换 JPEG Quality；进入时查询两路总容量，选中容量行按确定再查询该盘剩余空间 |
@@ -89,6 +89,8 @@
 - 录像带宽估算：若平均每帧与一次实拍样本（38,135 字节）相同，22 fps 的 MJPEG 加 32 kbps AAC 约需 0.843 MB/s（未计封装）。单张照片实测 `0:` 板载 SD NAND 写数据 252 ms、总计 423 ms，`1:` 外置 TF 写数据 20 ms、总计 89 ms。单张保存包含创建、同步关闭和重命名，不能代替连续写入测试。评估录像时应在预览开启下向同一文件连续写入，记录平均帧大小、持续吞吐、最长写入及同步阻塞和队列峰值。
 - 打开相机时启动 DVP → JPEG 连续硬编，退出时停止。`embed/ap/dvp_stream.c` 使用两组 8 行 SRAM 缓存（共 50 KiB）。行中断从每个 5×5 单元中心提取一个包含对应亮度和色度的 32 位字，每帧写入 300 KiB 预览样本，不再向 PSRAM 送整张 3,840,000 字节的 YUV。每帧应有 150 组交替的行中断；不完整的预览不显示，不影响独立通过校验的 JPEG。
 - 两个交替的 PSRAM 槽各含 1280 KiB JPEG DMA 输出和 300 KiB 预览样本。CPU0 相机任务验证 DMA 长度、JPEG 头、尺寸和结束标记后将对应样本转成 320×240 RGB565。LVGL 持有当前显示图直到下一张替换。处理跟不上时丢弃新帧，不覆盖正在读取的槽。连续 1.5 秒无有效 JPEG 时重启一次接收器。
+- 对焦辅助只修改取景图。每次进入相机默认关闭、灵敏度中档（LOW/MID/HIGH）。1× 时上键开关 PEAK；开启后相机线程用样本亮度做 Sobel，沿梯度方向抑制非极大点并过滤孤立噪点，红线表示较强的边缘。底部曲线显示最近 112 张已显示预览的清晰度，纵轴自动缩放；数值为全视区 `(|Gx| + |Gy|) / 8` 的均方根，单位为亮度码值/预览像素（Y/px）。红线阈值不影响数值；只在同一场景、曝光和取景位置下比较。
+- 5× 时行中断仅采集当前 320×240 原像素窗口，每两个像素共用一个色度字（150 KiB/帧）；每步横移 80 或纵移 60 像素，覆盖整幅。放大前先选择是否显示峰值，移动或切换倍率后重新记录曲线。预览请求在每帧首组行中断锁存，拍照和录像仍使用完整 1600×1200 JPEG，不含红线或界面。
 - 黑屏排查：本板曾因 U3 D2（VPIX）去耦电容 C19 对地短路，芯片 ID、内部彩条正常但实景几乎全黑。外部 AVDD/DVDD 正常不能排除内部电源故障，详见 [硬件参考](../docs/BK7258_COMPACT_连接关系与固件参考.md)。
 
 - 快门短按记录当前 JPEG EOF 序号，仅将之后的首张有效 JPEG 复制到独立缓冲，后台任务写入所选盘的 `photo/IMGnnnnn.JPG`（至少五位，超过 99999 后扩位），同步并关闭后再发布文件。录像中抓拍时，照片任务持有该帧等待存储锁，最多 2 秒，不阻塞 LVGL；有照片任务时录像写入线程在音视频对之间让出 1 ms。`Photo I/O` 的 `lock` 是照片等待锁的时间，与 `REC IO` 的录像等待时间分别统计。Auto/External 优先使用已挂载的 TF，不可用时回退到板载 SD NAND；Internal 始终使用板载。已开始的写入若失败，不会改写到另一块盘。写入预算为 TF 20 秒、板载 SD NAND 60 秒（当前扇区传输仍受底层超时约束）；超时不发布照片。串口记录保存路径和耗时，慢写时约每两秒报告进度，失败时记录阶段及 FatFs 错误码。
@@ -106,6 +108,7 @@ Player 播放根目录 `music/` 下的 MP3、OGG、WAV 和 FLAC 文件，扩展�
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/home_idle_test.c -o /tmp/atomcam-home-idle-test && /tmp/atomcam-home-idle-test
 cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/jpeg_test.c -o /tmp/atomcam-jpeg-test && /tmp/atomcam-jpeg-test
+cc -std=c11 -O2 -Wall -Wextra -Werror -Iapp -Iembed/ap embed/tests/focus_test.c app/camera_focus.c -o /tmp/atomcam-focus-test && /tmp/atomcam-focus-test
 ff=embed/third_party/fatfs/source
 cc -std=c11 -O2 -Wall -Wextra -Iembed/ap -I"$ff" -include embed/ap/atomcam_ffconf.h \
   embed/tests/storage_test.c embed/ap/photo_id.c "$ff/ff.c" "$ff/ffunicode.c" \

@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <lvgl.h>
+#include "camera_focus.h"
 
 typedef struct {
     const char * icon_on;
@@ -28,6 +29,8 @@ void camera_ui_destroy(void);
 void camera_ui_show(void);
 lv_obj_t * camera_ui_get_viewfinder(void);
 void camera_ui_show_status(const char * sym, lv_color_t color);
+void camera_ui_set_focus(focus_view_t view);
+void camera_ui_focus_sample(unsigned sobel_x10);
 /* Video mode shows the elapsed time; recording controls the blinking dot. */
 void camera_ui_set_video_mode(bool video);
 void camera_ui_set_recording(bool recording, uint32_t elapsed_ms);

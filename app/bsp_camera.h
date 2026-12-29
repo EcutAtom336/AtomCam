@@ -18,6 +18,11 @@ typedef struct {
     int height;
     uint8_t * data;
     size_t size;
+#ifdef ATOMCAM_EMBEDDED
+    /* Valid only for the owned LCD preview, never a shutter JPEG. */
+    uint32_t preview_request;
+    unsigned sobel_x10;
+#endif
 } bsp_camera_frame_t;
 
 /* Initialize the platform's default camera. Returns 0 or -1;
@@ -39,6 +44,8 @@ void bsp_camera_free(bsp_camera_frame_t * frame);
 void bsp_camera_stop(void);
 
 #ifdef ATOMCAM_EMBEDDED
+/* Applied at the first strip of a future frame; does not restart capture. */
+void atomcam_camera_set_preview(uint32_t request);
 /* Normal frames are LCD-sized. Discard queued previews and request one
  * full-resolution JPEG. Preview continues while it is being saved. */
 void atomcam_camera_request_fresh_frame(void);

@@ -22,7 +22,8 @@ int camera_init(const char *device, int width, int height)
 {
     for(int y = 0; y < CAM_H; y++) {
         for(int x = 0; x < CAM_W; x++) {
-            int gray = (x / 40 + y / 40) % 2 ? 210 : 60;
+            /* Centred 160-pixel square: 32 pixels in the full view, 160 at 5x. */
+            int gray = x >= 720 && x < 880 && y >= 520 && y < 680 ? 210 : 60;
             memset(scene[y][x], gray, 3);
         }
     }
@@ -69,6 +70,17 @@ static void press(hw_key_id_t key, int ms)
     advance(100);
 }
 
+static lv_obj_t *label(const char *part)
+{
+    lv_obj_t *screen = lv_screen_active();
+    for(uint32_t i = 0; i < lv_obj_get_child_count(screen); ++i) {
+        lv_obj_t *obj = lv_obj_get_child(screen, i);
+        if(lv_obj_check_type(obj, &lv_label_class) && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) &&
+           strstr(lv_label_get_text(obj), part)) return obj;
+    }
+    return NULL;
+}
+
 int main(void)
 {
     CHECK(bsp_storage_init() == 0);
@@ -91,13 +103,29 @@ int main(void)
     CHECK(preview && lv_obj_get_screen(preview) == lv_screen_active());
     CHECK(lv_image_get_src(preview));
 
-    press(HW_KEY_ID_UP, 60);    /* Check peaking pixels here once integrated. */
-    press(HW_KEY_ID_DOWN, 60);  /* Check 5x preview here and after pan/reset. */
-    press(HW_KEY_ID_LEFT, 60);
+    const uint16_t red = 0xf800;
+    CHECK(pixels[120][143] != red && !label("Sobel"));
+    press(HW_KEY_ID_UP, 60);
+    CHECK(pixels[120][143] == red && label("Sobel") && label("MID"));
+    press(HW_KEY_ID_RIGHT, 60);
+    CHECK(label("HIGH"));
+    advance(5000); /* Fill the scrolling trace. */
     press(HW_KEY_ID_DOWN, 60);
+    CHECK(pixels[120][79] == red && pixels[120][143] != red);
+    lv_obj_t *hint = label("长按" LV_SYMBOL_DOWN "退出");
+    CHECK(hint && lv_obj_get_x(hint) + lv_obj_get_width(hint) <= WIDTH - 35);
+    press(HW_KEY_ID_LEFT, 60);
+    CHECK(pixels[120][159] == red);
+    press(HW_KEY_ID_DOWN, 60);
+    CHECK(pixels[139][200] == red);
     press(HW_KEY_ID_ENTER, 60);
+    CHECK(pixels[120][79] == red && !label("00:00:00"));
     press(HW_KEY_ID_DOWN, 1250);
-    CHECK(lv_obj_get_screen(preview) == lv_screen_active());
+    CHECK(pixels[120][143] == red && lv_obj_get_screen(preview) == lv_screen_active());
+    press(HW_KEY_ID_UP, 60);
+    CHECK(pixels[120][143] != red && !label("Sobel"));
+    press(HW_KEY_ID_ENTER, 60);
+    CHECK(label("00:00:00"));
     press(HW_KEY_ID_SHUTTER, 1250);
     CHECK(main_ui_is_visible());
     app_deinit();

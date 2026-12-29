@@ -21,6 +21,7 @@ set(ATOMCAM_APP_CORE
 set(ATOMCAM_APP_FEATURES
     "${CMAKE_CURRENT_LIST_DIR}/app_config.c"
     "${CMAKE_CURRENT_LIST_DIR}/camera_ui.c"
+    "${CMAKE_CURRENT_LIST_DIR}/camera_focus.c"
     "${CMAKE_CURRENT_LIST_DIR}/file_browser_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/gallery_ui.c"
     "${CMAKE_CURRENT_LIST_DIR}/photo_viewer_ui.c"
