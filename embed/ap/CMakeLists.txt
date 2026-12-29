@@ -20,7 +20,7 @@ if(NOT EXISTS "${esp_camera_dir}/sensors/private_include/gc2145_settings.h")
 endif()
 set(incs . "${app_dir}" "${fatfs_dir}" "${gc2145_dir}")
 set(srcs
-    ap_main.c lcd_display.c ui_port.c keypad.c bsp_audio.c bsp_font.c "${app_dir}/player_ui.c"
+    ap_main.c lcd_display.c ui_port.c ui_dma2d.c keypad.c bsp_audio.c bsp_font.c "${app_dir}/player_ui.c"
     gc2145_port.c "${gc2145_dir}/gc2145.c" bsp_camera.c dvp_stream.c bsp_photo.c photo_jpeg.c photo_id.c photo_job.c
     bsp_video.c bsp_video_player.c video_file.c video_audio.c
     storage.c storage_bench.c usb_bench.c usb_control.c usb_log.c usb_storage.c update.c update_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
@@ -40,6 +40,12 @@ if(ATOMCAM_TF_EDGE_DIAG)
     include("${CMAKE_CURRENT_LIST_DIR}/tf_bench_driver.cmake")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ATOMCAM_TF_EDGE_DIAG=$<BOOL:${ATOMCAM_TF_EDGE_DIAG}>)
+
+# Override just LVGL v9's opaque RGB565 line-copy hook, not the SDK display port.
+get_target_property(lvgl_dir __armino_lvgl SOURCE_DIR)
+set_property(SOURCE "${lvgl_dir}/lvgl_v9/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c"
+    TARGET_DIRECTORY __armino_lvgl APPEND PROPERTY COMPILE_OPTIONS
+    -include "${CMAKE_CURRENT_LIST_DIR}/ui_dma2d.h")
 
 # Wrap only the MUSB device port; leave the shared SDK and host driver intact.
 get_target_property(usb_dir __armino_bk_usb SOURCE_DIR)
