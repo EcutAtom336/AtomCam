@@ -15,6 +15,7 @@
 #include <jpeglib.h>
 
 #include "photo_saver.h"
+#include "app_config.h"
 #include "simulator_disk.h"
 
 static struct {
@@ -105,7 +106,10 @@ int photo_save_frame_with_name(camera_frame_t * frame, const char * filename)
     cinfo.in_color_space = JCS_RGB;
 
     jpeg_set_defaults(&cinfo);
-    jpeg_set_quality(&cinfo, 90, TRUE);
+    static const int quality[JPEG_QUALITY_COUNT] = {
+        [JPEG_QUALITY_LOW] = 75, [JPEG_QUALITY_NORMAL] = 90, [JPEG_QUALITY_HIGH] = 95
+    };
+    jpeg_set_quality(&cinfo, quality[app_jpeg_quality(app_config.jpeg_quality)], TRUE);
     jpeg_start_compress(&cinfo, TRUE);
 
     uint8_t * row_buf = malloc(frame->width * 3);

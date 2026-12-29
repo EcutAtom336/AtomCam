@@ -26,15 +26,18 @@ typedef struct {
 } settings_row_t;
 
 static const char * const media_storage_labels[] = { "自动", "外置", "内置" };
+static const char * const jpeg_quality_labels[JPEG_QUALITY_COUNT] = {
+    [JPEG_QUALITY_LOW] = "Low", [JPEG_QUALITY_NORMAL] = "Normal", [JPEG_QUALITY_HIGH] = "High"
+};
 static char internal_capacity_text[64] = "总计 --  可用 --";
 static char external_capacity_text[64] = "总计 --  可用 --";
 
 enum {
 #ifdef ATOMCAM_EMBEDDED
-    INTERNAL_CAPACITY_ROW = 1, EXTERNAL_CAPACITY_ROW = 2,
+    INTERNAL_CAPACITY_ROW = 2, EXTERNAL_CAPACITY_ROW,
 #else
-    INTERNAL_CAPACITY_ROW = 5, EXTERNAL_CAPACITY_ROW = 6,
-    WIFI_SWITCH_ROW = 7, WIFI_SSID_ROW = 8, WIFI_PASSWORD_ROW = 9,
+    INTERNAL_CAPACITY_ROW = 6, EXTERNAL_CAPACITY_ROW,
+    WIFI_SWITCH_ROW, WIFI_SSID_ROW, WIFI_PASSWORD_ROW,
 #endif
 };
 
@@ -48,6 +51,8 @@ static settings_row_t settings_rows[] = {
     { .icon = "存储位置", .item = { .type = SETTING_ENUM,
       .data.enumeration = { &app_config.media_storage, media_storage_labels,
                             sizeof(media_storage_labels) / sizeof(media_storage_labels[0]) } } },
+    { .icon = "JPEG Quality", .item = { .type = SETTING_ENUM,
+      .data.enumeration = { &app_config.jpeg_quality, jpeg_quality_labels, JPEG_QUALITY_COUNT } } },
 #ifndef ATOMCAM_EMBEDDED
     { .icon = "小时", .item = { .type = SETTING_INTEGER,
       .data.integer = { &app_config.time_hour, 0, 23, 1, true, 2, "" } } },
@@ -78,7 +83,7 @@ static int32_t scr_height = 240;
 
 static lv_obj_t * prev_scr = NULL;
 #ifdef ATOMCAM_EMBEDDED
-static int media_storage_at_entry;
+static int media_storage_at_entry, jpeg_quality_at_entry;
 static uint32_t format_confirm_token, format_confirm_at, format_observed;
 #define FORMAT_CONFIRM_MS 10000u
 #endif
@@ -334,6 +339,7 @@ void settings_ui_show(void)
     prev_scr = lv_scr_act();
 #ifdef ATOMCAM_EMBEDDED
     media_storage_at_entry = app_config.media_storage;
+    jpeg_quality_at_entry = app_config.jpeg_quality;
     format_confirm_token = 0;
     format_observed = atomcam_tf_format_snapshot();
 #endif
@@ -368,7 +374,8 @@ void settings_ui_hide(void)
     }
 #ifdef ATOMCAM_EMBEDDED
     format_confirm_token = 0;
-    if(media_storage_at_entry != app_config.media_storage)
+    if(media_storage_at_entry != app_config.media_storage ||
+       jpeg_quality_at_entry != app_config.jpeg_quality)
 #endif
         app_config_save();
     if(prev_scr) {

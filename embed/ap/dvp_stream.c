@@ -8,6 +8,7 @@
 #include <driver/dma.h>
 #include <driver/yuv_buf.h>
 #include <driver/jpeg_enc.h>
+#include "jpeg_hal.h"
 #include <os/os.h>
 #include <os/mem.h>
 #if CONFIG_CACHE_ENABLE
@@ -180,7 +181,32 @@ static void jpeg_isr(jpeg_unit_t unit, void *arg)
         bk_dma_start(ch) != BK_OK) stream.failed = true;
 }
 
-bool dvp_stream_open(beken_semaphore_t *wake)
+/* BK7258 jpeg_hal_switch_mode enables automatic rate control and initializes
+ * both quantizers. Leave the tables, DQT emission and step size to hardware.
+ * The public bk_jpeg_enc_encode_config defers writes until AFTER the next
+ * EOF and changes the step. Bind to unit 0 and set only the byte targets
+ * while idle, before DMA/YUV start. These targets are not hard frame caps. */
+static bool configure_jpeg_quality(jpeg_quality_t quality)
+{
+    if (quality == JPEG_QUALITY_NORMAL) return true; /* SDK UXGA: 30-50 KiB */
+    uint32_t low = (quality == JPEG_QUALITY_LOW ? 16u : 52u) * 1024u;
+    uint32_t high = (quality == JPEG_QUALITY_LOW ? 26u : 63u) * 1024u;
+    uint32_t actual_high, actual_low;
+    jpeg_hal_t hal = {0};
+    if ((quality != JPEG_QUALITY_LOW && quality != JPEG_QUALITY_HIGH) ||
+        !low || low >= high || high > UINT16_MAX || high > PHOTO_JPEG_MAX_BYTES - 8u ||
+        jpeg_hal_init(&hal) != BK_OK || jpeg_hal_set_target_size(&hal, high, low) != BK_OK ||
+        bk_jpeg_enc_get_encode_config(&actual_high, &actual_low) != BK_OK ||
+        actual_high != high || actual_low != low) {
+        BK_LOGE(TAG, "JPEG quality %u configuration failed\r\n", (unsigned)quality);
+        return false;
+    }
+    BK_LOGI(TAG, "JPEG quality %u target %u-%u bytes\r\n", (unsigned)quality,
+            (unsigned)actual_low, (unsigned)actual_high);
+    return true;
+}
+
+bool dvp_stream_open(beken_semaphore_t *wake, jpeg_quality_t quality)
 {
     os_memset(&stream, 0, sizeof(stream));
     stream.wake = wake;
@@ -205,7 +231,7 @@ bool dvp_stream_open(beken_semaphore_t *wake)
                           .sensor_fmt = YUV_FORMAT_YUYV, .vsync = SYNC_HIGH_LEVEL, .hsync = SYNC_HIGH_LEVEL};
     if (encoder.channel == DMA_ID_MAX || bk_jpeg_enc_init(&jpeg) != BK_OK) goto fail;
     encoder.opened = true;
-    if (!prepare_dma(encoder.channel, stream.slot[0])) goto fail;
+    if (!configure_jpeg_quality(quality) || !prepare_dma(encoder.channel, stream.slot[0])) goto fail;
     if (bk_jpeg_enc_register_isr(JPEG_EOF, jpeg_isr, NULL) != BK_OK ||
         bk_jpeg_enc_register_isr(JPEG_FRAME_ERR, jpeg_isr, &stream.frame_errors) != BK_OK ||
         bk_yuv_buf_register_isr(YUV_BUF_VSYNC_NEGEDGE, vsync_isr, NULL) != BK_OK ||

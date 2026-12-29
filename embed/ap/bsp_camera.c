@@ -1,4 +1,5 @@
 #include "bsp_camera.h"
+#include "app_config.h"
 #include "bsp_video.h"
 #include "atomcam_gc2145.h"
 #include "dvp_stream.h"
@@ -44,6 +45,7 @@ static struct {
     uint8_t *latest;
     bsp_camera_frame_t shot;
     uint32_t generation, after;
+    jpeg_quality_t quality;
     bool requested, quit, fault, initialized, fresh_requested;
     unsigned mapped, view_count;
     uint32_t saved_sel, saved_div;
@@ -126,6 +128,7 @@ static void camera_worker(beken_thread_arg_t arg)
         bool quit = cam.quit;
         bool requested = cam.requested && !cam.fault && !quit;
         uint32_t generation = cam.generation;
+        jpeg_quality_t quality = cam.quality;
         unsigned presented = cam.view_count;
         rtos_exit_critical(irq);
         if (running && (!requested || session != generation)) {
@@ -150,7 +153,7 @@ static void camera_worker(beken_thread_arg_t arg)
             rtos_exit_critical(irq);
             if (!current || ret != BK_OK) continue;
             video_clock_start();
-            running = dvp_stream_open(&cam.wake);
+            running = dvp_stream_open(&cam.wake, quality);
             if (!running) {
                 video_clock_restore();
                 irq = rtos_enter_critical();
@@ -281,7 +284,11 @@ int bsp_camera_capture(bsp_camera_frame_t *frame)
     if (!frame || frame->data || !cam.initialized) return -1;
     uint32_t irq = rtos_enter_critical();
     bool start = !cam.requested && !cam.fault;
-    if (start) cam.requested = true;
+    if (start) {
+        /* Snapshot on the UI thread; a receiver retry keeps the same setting. */
+        cam.quality = app_jpeg_quality(app_config.jpeg_quality);
+        cam.requested = true;
+    }
     if (cam.shot.data) {
         *frame = cam.shot;
         cam.shot = (bsp_camera_frame_t){0};

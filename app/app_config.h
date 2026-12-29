@@ -21,10 +21,25 @@ typedef enum {
     MEDIA_STORAGE_INTERNAL = 2
 } media_storage_t;
 
+/* Persisted level, not a libjpeg percentage or a hardware quantizer. */
+typedef enum {
+    JPEG_QUALITY_LOW = 0,
+    JPEG_QUALITY_NORMAL = 1,
+    JPEG_QUALITY_HIGH = 2,
+    JPEG_QUALITY_COUNT
+} jpeg_quality_t;
+
+static inline jpeg_quality_t app_jpeg_quality(long value)
+{
+    return value >= JPEG_QUALITY_LOW && value < JPEG_QUALITY_COUNT
+           ? (jpeg_quality_t)value : JPEG_QUALITY_NORMAL;
+}
+
 typedef struct {
     int brightness;
     int volume;
     int media_storage;             /* media_storage_t; int for setting controls */
+    int jpeg_quality;              /* jpeg_quality_t; int for setting controls */
     int battery_level;
     int time_hour;
     int time_minute;
