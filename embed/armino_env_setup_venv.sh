@@ -5,9 +5,11 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 VENV_DIR="$SCRIPT_DIR/.venv"
-TOOLS_DIR="$SCRIPT_DIR/.tools"
 TOOLCHAIN_NAME=gcc-arm-none-eabi-10.3-2021.10
-TOOLCHAIN_DIR="$TOOLS_DIR/$TOOLCHAIN_NAME"
+TOOLCHAIN_BIN=${COMPILER_TOOLCHAIN_PATH:-"$SCRIPT_DIR/.tools/$TOOLCHAIN_NAME/bin"}
+# Resolve relative paths from embed/, just like build_bk7258.sh.
+[[ $TOOLCHAIN_BIN == /* ]] || TOOLCHAIN_BIN="$SCRIPT_DIR/$TOOLCHAIN_BIN"
+TOOLCHAIN_BIN=${TOOLCHAIN_BIN%/}
 TOOLCHAIN_URL='https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2'
 TOOLCHAIN_SHA256=97dbb4f019ad1650b732faffcc881689cedc14e2b7ee863d390e0a41ef16c9a3
 INSTALL_SYSTEM=0
@@ -16,7 +18,9 @@ usage() {
     printf '%s\n' \
         '用法: ./armino_env_setup_venv.sh [--install-system] [--help]' \
         '默认不需要 sudo，要求系统已安装构建工具和 python3-venv。' \
-        '--install-system: 使用 sudo apt 安装基础软件（仅 Ubuntu）。'
+        '--install-system: 使用 sudo apt 安装基础软件（仅 Ubuntu）。' \
+        'COMPILER_TOOLCHAIN_PATH: 与 build_bk7258.sh 共用的编译器 bin 目录（相对路径以 embed/ 为准）。' \
+        "可使用已有工具链；自动安装时路径须以 /$TOOLCHAIN_NAME/bin 结尾。"
 }
 
 for arg in "$@"; do
@@ -33,6 +37,11 @@ if [[ ${EUID} -eq 0 ]]; then
 fi
 if [[ $(uname -m) != x86_64 ]]; then
     echo 'SDK 提供的工具链是 x86_64 Linux 版本，当前架构不支持此脚本。' >&2
+    exit 1
+fi
+# The verified archive extracts into a fixed top-level directory.
+if [[ ! -x "$TOOLCHAIN_BIN/arm-none-eabi-gcc" && $TOOLCHAIN_BIN != */"$TOOLCHAIN_NAME"/bin ]]; then
+    echo "未找到编译器；自动安装路径须以 /$TOOLCHAIN_NAME/bin 结尾。" >&2
     exit 1
 fi
 if [[ $INSTALL_SYSTEM -eq 1 ]]; then
@@ -61,23 +70,24 @@ fi
     'setuptools<81' pycryptodome click future click_option_group 'cryptography>=40' jinja2 PyYAML cbor2 intelhex \
     Sphinx sphinx-rtd-theme breathe blockdiag sphinxcontrib-blockdiag \
     sphinxcontrib-seqdiag sphinxcontrib-actdiag sphinxcontrib-nwdiag Pillow \
-    'git+https://github.com/GizClaw/bk_loader.git'
+    'git+https://github.com/GizClaw/bk_loader.git@b2f968121bded732df52bd7c44dd0eb0cc7c0afb'  # v4.1.7
 
-mkdir -p "$TOOLS_DIR"
-if [[ ! -x "$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" ]]; then
+if [[ ! -x "$TOOLCHAIN_BIN/arm-none-eabi-gcc" ]]; then
+    TOOLS_DIR=${TOOLCHAIN_BIN%"$TOOLCHAIN_NAME/bin"}
+    mkdir -p "$TOOLS_DIR"
     archive=$(mktemp "${TMPDIR:-/tmp}/armino-toolchain.XXXXXXXX.tar.bz2")
     trap 'rm -f "$archive"' EXIT
     echo '从 Arm 下载 SDK 指定的 GCC 10.3 工具链并校验 SHA-256。'
     wget -O "$archive" "$TOOLCHAIN_URL"
     echo "$TOOLCHAIN_SHA256  $archive" | sha256sum -c -
     tar -xjf "$archive" -C "$TOOLS_DIR"
-    [[ -x "$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" ]] || { echo '工具链解压后未找到编译器。' >&2; exit 1; }
+    [[ -x "$TOOLCHAIN_BIN/arm-none-eabi-gcc" ]] || { echo '工具链解压后未找到编译器。' >&2; exit 1; }
     rm -f "$archive"
     trap - EXIT
 fi
-"$TOOLCHAIN_DIR/bin/arm-none-eabi-gcc" --version | head -n 1
+"$TOOLCHAIN_BIN/arm-none-eabi-gcc" --version | head -n 1
 
 printf '\n%s\n' '安装完成。每次编译前执行：' \
     "  source \"$VENV_DIR/bin/activate\"" \
-    "  make -C \"$SCRIPT_DIR\" bk7258 COMPILER_TOOLCHAIN_PATH=\"$TOOLCHAIN_DIR/bin\"" \
+    "  make -C \"$SCRIPT_DIR\" bk7258 COMPILER_TOOLCHAIN_PATH=\"$TOOLCHAIN_BIN\"" \
     '首次构建仍需验证 SDK 与当前系统/Python 版本是否兼容。'

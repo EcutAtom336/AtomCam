@@ -232,8 +232,9 @@ AP 存储任务可包含 `storage.h`，在 `atomcam_storage_acquire()` 成功和
 ```sh
 ATOMCAM_NAND_READ_DIAG=1 ./build_bk7258.sh
 ./build_bk7258.sh                    # 恢复默认构建，保留诊断镜像
-./flash_bk7258.sh --image build/nand-read-diag.bin
-# 测完后用 ./flash_bk7258.sh 烧回普通固件，断电再上电
+PORT='/dev/serial/by-id/<目标 WCH-Link UART 设备名>'  # 先用 ls -l /dev/serial/by-id/ 核对并替换
+./flash_bk7258.sh --port "$PORT" --image build/nand-read-diag.bin
+# 测完后用 ./flash_bk7258.sh --port "$PORT" 烧回普通固件，断电再上电
 ```
 
 上电自动跑一轮，串口筛选 `NAND-RO`。只读固件跳过 UI，首次实板启动在 AP 约 515 ms 时收到最后一次 CMD0 R1=`0x03`，未进入高速测试。为区分启动时序和持续异常，保留首次早探测；若初始化失败且 SPI 无故障、CS 输出高，分别等待 900、500 ms 后再完整初始化，最多 3 轮。每轮最多 5 次 CMD0，逐次打印 R1、SPI 故障标志、结束后 CS 输出、时钟源与分频；仍只接受 `0x01`。晶振低速 CMD17 建立覆盖首尾的 8 组 × 4 扇区参考数据。先测默认速度 24.576 MHz，再在 6.5 MHz 通过 CMD6 查询并切换 High Speed（功能组 1）。切换后先保持 6.5 MHz 重读 LBA 3、0，再用与默认模式相同的 24.576 MHz 做高速模式对照；对照通过才按 30、32、36、40 MHz 升序读测。每档后回到 6.5 MHz 重读 LBA 3、0。失败的 CMD17 打印 R1 轮询字节（未采集位置补 FF，不额外打时钟）。最后通过 CMD6 恢复 Default Speed 并复测 24.576 MHz。若 CMD6 不支持或未确认，绝不强行提频；流状态不明、SPI 超时或低速复核失败即停止，此时应断电再上电。
@@ -318,8 +319,9 @@ CMD6 切回功能 0 返回 `selected=0`，旧版立即关闭补偿，24.576 MHz 
 ```sh
 ATOMCAM_SPI1_SCOPE=1 ./build_bk7258.sh
 ./build_bk7258.sh                    # 恢复默认构建，保留独立的诊断镜像
-./flash_bk7258.sh --image build/spi1-scope.bin
-# 测完后用 ./flash_bk7258.sh 经 UART 恢复普通固件
+PORT='/dev/serial/by-id/<目标 WCH-Link UART 设备名>'  # 先用 ls -l /dev/serial/by-id/ 核对并替换
+./flash_bk7258.sh --port "$PORT" --image build/spi1-scope.bin
+# 测完后用 ./flash_bk7258.sh --port "$PORT" 经 UART 恢复普通固件
 ```
 
 复位后从第 1 档开始持续输出，**每按一次快门 BTN（GPIO51）切到下一档，第 16 档再按回到第 1 档**。不自动换档；按下、松开均消抖 25 ms，长按不连跳，开机时已按住须先松开。每 5 秒以及切档时输出本段 DMA 统计。GPIO3（CS）保持高电平，GPIO2（SCK）各档使用 APLL（SRC=1）。切档前等待当前 DMA 突发完成，再临时切到 XTAL 重新校准 APLL。
@@ -369,7 +371,7 @@ ATOMCAM_SPI1_SCOPE=1 ./build_bk7258.sh
 普通固件在硬件检测完成后枚举为 `1209:0002` 复合设备：接口 0 仍是 HID 控制，接口 1、2 是 CDC-ACM。用 Type-C 数据线连接即可，不用按键切换模式。Linux 先用 `ls -l /dev/serial/by-id/` 确认 AtomCam 对应的 `ttyACM*`，再打开串口，例如：
 
 ```sh
-python3 -m serial.tools.miniterm /dev/ttyACM4 115200  # 端口按实际替换；Ctrl+] 退出
+python3 -m serial.tools.miniterm "/dev/ttyACM<N>" 115200  # 端口按实际替换；Ctrl+] 退出
 ```
 
 - H1 UART0 保持 115200 和原有 CLI、下载功能。USB 只输出日志，主机需拉高 DTR（一般串口工具打开时自动设置），改波特率不会改变 UART，写入的数据会被丢弃。可同时监听 H1 与 USB，按快门进入 Home、拍照或插拔 TF，对照两路日志，并用 `./embed/ota_bk7258.sh --info` 验证 HID 仍可用。
@@ -466,7 +468,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iembed/ap embed/ap/update.c embed/tests/u
 
 ## 本机编译
 
-本次使用 `/home/zhujiatao/my_proj/armino/bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=...` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：
+本次使用 `bk_avdk_smp`，SDK commit `c3b560f3b972db7bf3883edaffa3b49060a865cd`。可用 `SDK_DIR=/path/to/bk_avdk_smp` 指定其他 SDK 路径。可先运行 `embed/armino_env_setup_venv.sh` 安装本地虚拟环境和工具链。以下示例从仓库根目录执行：
 
 ```sh
 git submodule update --init --recursive  # 首次检出或更新子模块时
@@ -487,15 +489,17 @@ git submodule update --init --recursive  # 首次检出或更新子模块时
 
 曾在本机通过 WCH-Link UART 和第三方 Linux 工具 [`bk_loader`](https://github.com/GizClaw/bk_loader) 烧录 BK7258。以下命令按当前工程路径写入完整 `all-app.bin` 到 Flash `0x0`；下载过程会擦写镜像覆盖的 Flash 范围，但**不执行整片擦除**。不要添加 `-c/--chip_all`，也不要使用 OTP/eFuse 相关参数。
 
-烧录工具 `bk_loader` 会随 `embed/armino_env_setup_venv.sh` 一起安装到项目虚拟环境 `embed/.venv/`。如环境已创建，可重新运行该环境准备脚本以安装或更新 loader。确认 WCH-Link 已连接后运行仓库脚本。默认使用本机 by-id 路径、当前构建产物和 `embed/.venv/bin/bk_loader`；若设备路径不同，用 `--port` 替换。脚本会先打印镜像 SHA-256，并支持 `--dry-run` 预览命令：
+烧录工具 `bk_loader` 会随 `embed/armino_env_setup_venv.sh` 一起安装到项目虚拟环境 `embed/.venv/`。如环境已创建，可重新运行该环境准备脚本以安装或更新 loader。脚本默认使用当前构建产物和 `embed/.venv/bin/bk_loader`，但不会自动选择串口。必须通过 `--port` 或环境变量 `PORT` 指定串口，前者优先；未指定时会报错退出。
+
+在仓库根目录执行以下命令。对比插拔前后的设备列表，确认连接目标板的 WCH-Link UART，将占位符替换为实际设备名。若无 by-id 链接，也可指定已核实的 tty 路径。先用 `--dry-run` 核对串口、镜像 SHA-256 和命令，确认无误后再去掉 `--dry-run` 烧录：
 
 ```sh
-embed/flash_bk7258.sh --dry-run
-embed/flash_bk7258.sh
+ls -l /dev/serial/by-id/
+PORT='/dev/serial/by-id/<目标 WCH-Link UART 设备名>'
+embed/flash_bk7258.sh --port "$PORT" --dry-run
 
-# 按实际枚举替换端口，或指定不同镜像/工具
-embed/flash_bk7258.sh \
-  --port /dev/serial/by-id/你的WCH-Link设备 \
+# 也可通过环境变量指定串口，并按需指定镜像和工具
+PORT="$PORT" embed/flash_bk7258.sh --dry-run \
   --image "$PWD/embed/build/bk7258/embed/package/all-app.bin" \
   --loader "$PWD/embed/.venv/bin/bk_loader"
 ```
@@ -507,7 +511,7 @@ embed/flash_bk7258.sh \
 若要单独检查启动日志，烧录后监听启动串口（按实际端口替换），然后短按板上复位键：
 
 ```sh
-PORT=/dev/serial/by-id/usb-wch.cn_WCH-Link_67148F06EBF1-if02
+PORT='/dev/serial/by-id/<目标 WCH-Link UART 设备名>'
 stty -F "$PORT" 115200 raw -echo -crtscts
 timeout 20 cat "$PORT"
 ```

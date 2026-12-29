@@ -13,3 +13,16 @@ bk_flash_dev_*.log
 /sim/.deps/
 .int_disk/
 .ext_disk/
+
+# 独立字体、外置点阵字库和 MiSans 下载包（保留 app/fonts/*.c）
+*.[tT][tT][fFcC]
+*.[oO][tT][fFcC]
+*.[wW][oO][fF][fF]
+*.[wW][oO][fF][fF]2
+*.[eE][oO][tT]
+*.[aA][cC][fF]
+*[mM][iI][sS][aA][nN][sS]*/
+*[mM][iI][sS][aA][nN][sS]*.[zZ][iI][pP]
+*[mM][iI][sS][aA][nN][sS]*.7[zZ]
+*[mM][iI][sS][aA][nN][sS]*.[rR][aA][rR]
+*[mM][iI][sS][aA][nN][sS]*.[tT][aA][rR]*
