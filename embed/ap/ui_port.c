@@ -36,6 +36,7 @@
 #define BOOT_PROMPT "F2: HS Bench   快门进入主页"
 #define BOOT_TOOLS "F1: Font  F3: NAND  F4: TF  F5: USB"
 #include "ui_port.h"
+#include "ui_dma2d.h"
 
 #define TAG "AtomCam UI"
 #define LCD_BUFFER_COUNT 2
@@ -260,6 +261,7 @@ static void ui_task(beken_thread_arg_t arg)
     if (display == NULL) goto fail_lcd;
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, draw_pixels, NULL, frame_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
+    atomcam_ui_dma2d_init(draw_pixels, width, height);
     lv_display_set_flush_cb(display, lvgl_flush);
 
     lv_obj_t *boot = lv_display_get_screen_active(display);
