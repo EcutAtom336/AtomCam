@@ -3,7 +3,8 @@
 #include "jpeg_header.h"
 #include "sys_driver.h"
 #include "dvp_stream.h"
-#include "photo_pixels.h"
+#include "preview.h"
+#include "bsp_camera.h"
 #include <components/system.h>
 #include <driver/dma.h>
 #include <driver/yuv_buf.h>
@@ -31,6 +32,12 @@ _Static_assert(PHOTO_JPEG_MAX_BYTES % 32 == 0, "Separate DMA and sampled cache l
  * behind, reuse the writing slot rather than overwrite a published one. */
 static uint32_t sequence;
 static bool limit_preview;
+static uint32_t preview_request;
+
+void atomcam_camera_set_preview(uint32_t request)
+{
+    __atomic_store_n(&preview_request, request, __ATOMIC_RELAXED);
+}
 
 void dvp_stream_limit_preview(bool limit)
 {
@@ -40,7 +47,8 @@ void dvp_stream_limit_preview(bool limit)
 static struct {
     frame_buffer_t *buffers[2];
     uint8_t *slot[2];
-    uint32_t *samples[2];
+    uint32_t *samples[2], request[2];
+    focus_view_t view;
     beken_semaphore_t *wake;
     unsigned writing, strip, first_bank;
     uint32_t ready, ready_sequence;
@@ -98,16 +106,20 @@ static void strip_isr(yuv_buf_unit_t unit, void *arg)
     unsigned n = stream.strip++;
     if (!n) {
         stream.first_bank = bank;
+        uint32_t request = __atomic_load_n(&preview_request, __ATOMIC_RELAXED);
+        stream.request[stream.writing] = request;
+        stream.view = focus_view(request);
         /* Latch at the first strip: never publish a partially sampled view. */
         stream.skip_view = __atomic_load_n(&limit_preview, __ATOMIC_RELAXED) && stream.eof % 3u;
     }
     if (n >= HEIGHT / 8 || ((n & 1u) ^ stream.first_bank) != bank) stream.missed = true;
     if (stream.missed || stream.corrupt || stream.skip_view) return;
+    if (stream.view.zoom && !preview_strip_visible(stream.view, n)) return;
     const uint32_t *src = (const uint32_t *)(encoder.cache + bank * STRIP_BYTES);
 #if CONFIG_CACHE_ENABLE
     flush_dcache((void *)src, STRIP_BYTES);
 #endif
-    camera_pick_strip(stream.samples[stream.writing], src, n, DVP_VIEW_W);
+    preview_pick_strip(stream.samples[stream.writing], src, n, stream.view);
 }
 
 static void error_isr(yuv_buf_unit_t unit, void *arg)
@@ -287,7 +299,7 @@ int dvp_stream_acquire(dvp_frame_t *frame)
         dvp_stream_release();
         return 0;
     }
-    *frame = (dvp_frame_t){data, size, stream.ready_sequence,
+    *frame = (dvp_frame_t){data, size, stream.ready_sequence, stream.request[slot],
                            stream.complete ? stream.samples[slot] : NULL};
     return 1;
 }

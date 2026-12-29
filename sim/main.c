@@ -5,6 +5,7 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "camera_ui.h"
 #include "font_bench.h"
 #include "bsp_storage.h"
 #include "hw_keys.h"
@@ -85,6 +86,60 @@ static bool has_glyph(lv_obj_t *obj, const char *label, uint32_t codepoint)
     return false;
 }
 
+static lv_obj_t *camera_label(const char *part)
+{
+    lv_obj_t *screen = lv_screen_active();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(screen); ++i) {
+        lv_obj_t *obj = lv_obj_get_child(screen, i);
+        if (lv_obj_check_type(obj, &lv_label_class) && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) &&
+            strstr(lv_label_get_text(obj), part)) return obj;
+    }
+    return NULL;
+}
+
+static uint32_t smoke_tick;
+static uint32_t smoke_time(void) { return smoke_tick; }
+
+/* The Settings smoke test left Home focused one item before Camera. No
+ * device is needed: feed scores at the UI boundary and use simulated time. */
+static bool focus_smoke(lv_display_t *display)
+{
+    press_key(HW_KEY_ID_RIGHT);
+    press_key(HW_KEY_ID_ENTER);
+    if (!camera_label("PEAK 关") || camera_label("Sobel")) return false;
+    press_key(HW_KEY_ID_UP);
+    press_key(HW_KEY_ID_RIGHT);
+    if (!camera_label("PEAK 开") || !camera_label("HIGH")) return false;
+    for (unsigned i = 0; i < 125; ++i) camera_ui_focus_sample(i);
+    lv_refr_now(display);
+    press_key(HW_KEY_ID_LEFT);
+    if (!camera_label("Sobel 12.4 Y/px")) return false;
+    press_key(HW_KEY_ID_RIGHT);
+    press_key(HW_KEY_ID_DOWN);
+    if (camera_label("Sobel")) return false;
+    camera_ui_focus_sample(50);
+    press_key(HW_KEY_ID_LEFT);
+    if (camera_label("Sobel")) return false;
+    press_key(HW_KEY_ID_ENTER);
+    lv_refr_now(display);
+    lv_obj_t *hint = camera_label("长按" LV_SYMBOL_DOWN "退出");
+    if (!hint || camera_label("Sobel") || camera_label("00:00:00")) return false;
+    if (lv_obj_get_x(hint) + lv_obj_get_width(hint) > width - 35) return false;
+
+    smoke_tick = lv_tick_get();
+    lv_tick_set_cb(smoke_time);
+    hw_keys_send_event(HW_KEY_ID_DOWN, true);
+    smoke_tick += 1010;
+    hw_keys_send_event(HW_KEY_ID_DOWN, false);
+    press_key(HW_KEY_ID_ENTER);
+    bool video = camera_label("1x") && camera_label("00:00:00");
+    hw_keys_send_event(HW_KEY_ID_SHUTTER, true);
+    smoke_tick += 1010;
+    hw_keys_send_event(HW_KEY_ID_SHUTTER, false);
+    lv_tick_set_cb(SDL_GetTicks);
+    return video && main_ui_is_visible() && !present_failed;
+}
+
 static bool smoke_test(lv_display_t *display, const uint16_t *pixels, bool lcd_only)
 {
     lv_refr_now(display);
@@ -117,6 +172,10 @@ static bool smoke_test(lv_display_t *display, const uint16_t *pixels, bool lcd_o
     lv_refr_now(display);
     if (!main_ui_is_visible() || !presented || present_failed) {
         fprintf(stderr, "Could not return to Home from Settings\n");
+        return false;
+    }
+    if (width >= 320 && !focus_smoke(display)) {
+        fprintf(stderr, "Camera focus interaction or layout failed\n");
         return false;
     }
     return true;

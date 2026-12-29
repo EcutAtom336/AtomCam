@@ -4,6 +4,8 @@
 #include "app_config.h"
 
 #include <stdio.h>
+#include <string.h>
+#include "src/misc/cache/instance/lv_image_cache.h"
 
 static const int exposure_values[] = { -2, -1, 0, 1, 2 };
 #define EXPOSURE_COUNT 5
@@ -44,6 +46,88 @@ static int32_t ui_width = 320;
 static int32_t ui_height = 240;
 
 static int active_func = 0;
+
+enum { TRACE_W = 112, TRACE_H = 18 };
+static lv_obj_t *focus_hint, *focus_trace, *focus_value;
+static uint16_t history[TRACE_W];
+static unsigned history_count;
+static uint8_t trace_pixels[TRACE_H][TRACE_W];
+static const lv_image_dsc_t trace_image = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
+               .w = TRACE_W, .h = TRACE_H, .stride = TRACE_W},
+    .data = &trace_pixels[0][0], .data_size = sizeof(trace_pixels),
+};
+
+static lv_obj_t *focus_label(int x, int y)
+{
+    lv_obj_t *label = lv_label_create(camera_scr);
+    lv_obj_set_style_text_font(label, APP_FONT_CAPTION, 0);
+    lv_obj_set_style_text_color(label, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(label, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(label, LV_OPA_70, 0);
+    lv_obj_set_style_pad_hor(label, 4, 0);
+    lv_obj_set_style_pad_ver(label, 2, 0);
+    lv_obj_align(label, LV_ALIGN_BOTTOM_LEFT, x, y);
+    return label;
+}
+
+void camera_ui_set_focus(focus_view_t v)
+{
+    static const char *levels[] = {"LOW", "MID", "HIGH"};
+    const char *level = levels[v.sensitivity];
+    const char *state = v.peaking ? "开" : "关";
+    if(v.zoom) {
+        lv_label_set_text_fmt(focus_hint, "5x  %s   " LV_SYMBOL_LEFT LV_SYMBOL_RIGHT
+                              LV_SYMBOL_UP LV_SYMBOL_DOWN " PAN   OK 回中   长按" LV_SYMBOL_DOWN "退出",
+                              v.peaking ? level : "OFF");
+    } else {
+        lv_label_set_text_fmt(focus_hint, "1x  " LV_SYMBOL_UP " PEAK %s  " LV_SYMBOL_LEFT LV_SYMBOL_RIGHT
+                              " %s  " LV_SYMBOL_DOWN " 5x  OK 照片/视频", state, level);
+    }
+    /* Sensitivity changes only the red overlay, not the score. */
+    static focus_view_t previous;
+    bool same = previous.peaking && v.peaking && previous.zoom == v.zoom &&
+                previous.col == v.col && previous.row == v.row;
+    previous = v;
+    if(same) return;
+    /* Never compare different fields of view, even while a request is pending. */
+    history_count = 0;
+    lv_obj_add_flag(focus_trace, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(focus_value, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(status_label, ui_height - (v.peaking ? 73 : 48));
+}
+
+void camera_ui_focus_sample(unsigned value)
+{
+    /* One tiny alpha bitmap avoids a draw task for each line segment. */
+    if(history_count < TRACE_W) ++history_count;
+    else memmove(history, history + 1, (TRACE_W - 1) * sizeof(history[0]));
+    history[history_count - 1] = value;
+    unsigned low = value, high = value;
+    for(unsigned i = 0; i < history_count; ++i) {
+        if(history[i] < low) low = history[i];
+        if(history[i] > high) high = history[i];
+    }
+    /* Auto-range the latest samples, with a 4 Y/px floor for quiet scenes. */
+    unsigned span = high - low < 40 ? 40 : high - low;
+    memset(trace_pixels, 0, sizeof(trace_pixels));
+    int prev = 0;
+    for(unsigned i = 0; i < history_count; ++i) {
+        int y = TRACE_H - 1 - (history[i] - low) * (TRACE_H - 1) / span;
+        if(!i) prev = y;
+        int x = TRACE_W - history_count + i;
+        for(int j = LV_MIN(prev, y); j <= LV_MAX(prev, y); ++j) trace_pixels[j][x] = 255;
+        prev = y;
+    }
+    lv_image_cache_drop(&trace_image);
+    lv_obj_invalidate(focus_trace);
+    if(history_count == 1 || history[history_count - 2] != value)
+        lv_label_set_text_fmt(focus_value, "Sobel %u.%u Y/px", value / 10, value % 10);
+    if(history_count == 1) {
+        lv_obj_remove_flag(focus_trace, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(focus_value, LV_OBJ_FLAG_HIDDEN);
+    }
+}
 
 static camera_func_toggle_cb_t toggle_cb = NULL;
 static void * toggle_cb_user_data = NULL;
@@ -169,6 +253,15 @@ void camera_ui_create(int32_t width, int32_t height)
     lv_obj_set_style_text_font(status_label, APP_FONT_SMALL, 0);
     lv_obj_set_pos(status_label, 8, height - 48);
     lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_LEFT, 0);
+
+    focus_hint = focus_label(6, -5);
+    focus_value = focus_label(12 + TRACE_W, -28);
+    focus_trace = lv_image_create(camera_scr);
+    lv_image_set_src(focus_trace, &trace_image);
+    lv_obj_align(focus_trace, LV_ALIGN_BOTTOM_LEFT, 6, -28);
+    lv_obj_set_style_bg_color(focus_trace, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(focus_trace, LV_OPA_70, 0);
+    lv_obj_set_style_image_recolor(focus_trace, lv_color_hex(0x68ffd5), 0);
 }
 
 void camera_ui_destroy(void)
@@ -186,6 +279,8 @@ void camera_ui_destroy(void)
     if(camera_scr) {
         lv_obj_del(camera_scr);
     }
+    lv_image_cache_drop(&trace_image);
+    focus_hint = focus_trace = focus_value = NULL;
     camera_scr = NULL;
     viewfinder_img = NULL;
     status_label = NULL;

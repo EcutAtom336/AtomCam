@@ -2,7 +2,7 @@
 #include "bsp_video.h"
 #include "atomcam_gc2145.h"
 #include "dvp_stream.h"
-#include "photo_pixels.h"
+#include "preview.h"
 
 #include <components/system.h>
 #include <driver/gpio.h>
@@ -41,7 +41,7 @@ static const struct {
  * No DMA pointer ever crosses into LVGL or the asynchronous storage job. */
 static struct {
     beken_semaphore_t wake, joined;
-    uint8_t *latest;
+    bsp_camera_frame_t latest;
     bsp_camera_frame_t shot;
     uint32_t generation, after;
     bool requested, quit, fault, initialized, fresh_requested;
@@ -88,7 +88,7 @@ static void capture_shot(const dvp_frame_t *frame, uint32_t generation)
     os_memcpy(copy, frame->jpeg, frame->size);
     irq = rtos_enter_critical();
     if (cam.requested && cam.generation == generation && cam.fresh_requested && cam.after == after) {
-        cam.shot = (bsp_camera_frame_t){WIDTH, HEIGHT, copy, frame->size};
+        cam.shot = (bsp_camera_frame_t){.width = WIDTH, .height = HEIGHT, .data = copy, .size = frame->size};
         cam.fresh_requested = false;
         copy = NULL;
     }
@@ -96,19 +96,18 @@ static void capture_shot(const dvp_frame_t *frame, uint32_t generation)
     if (copy) bk_psram_frame_buffer_free(copy);
 }
 
-static void publish_view(const uint32_t *samples, uint32_t generation, uint8_t **spare)
+static void publish_view(const dvp_frame_t *frame, uint32_t generation, uint8_t **spare)
 {
     if (!*spare) *spare = bk_psram_frame_buffer_malloc(PSRAM_HEAP_YUV, VIEW_BYTES);
     if (!*spare) return;
-    uint32_t line[DVP_VIEW_W / 2];
-    for (unsigned y = 0; y < DVP_VIEW_H; ++y) {
-        camera_convert_samples(line, samples + y * DVP_VIEW_W, DVP_VIEW_W);
-        os_memcpy(*spare + y * sizeof(line), line, sizeof(line));
-    }
+    static focus_filter_t filter; /* Single worker; keep line rings off its 6 KiB stack. */
+    unsigned score = preview_render((uint32_t *)*spare, frame->samples,
+                                    focus_view(frame->preview_request), &filter);
     uint32_t irq = rtos_enter_critical();
     if (cam.requested && cam.generation == generation) {
-        uint8_t *old = cam.latest;
-        cam.latest = *spare;
+        uint8_t *old = cam.latest.data;
+        cam.latest = (bsp_camera_frame_t){DVP_VIEW_W, DVP_VIEW_H, *spare, VIEW_BYTES,
+                                          frame->preview_request, score};
         *spare = old;
     }
     rtos_exit_critical(irq);
@@ -188,10 +187,11 @@ static void camera_worker(beken_thread_arg_t arg)
         ++valid;
         bytes += frame.size;
         /* Forward the compressed frame before releasing its DMA slot. */
-        const bsp_camera_frame_t jpeg = {WIDTH, HEIGHT, (uint8_t *)frame.jpeg, frame.size};
+        const bsp_camera_frame_t jpeg = {.width = WIDTH, .height = HEIGHT,
+                                         .data = (uint8_t *)frame.jpeg, .size = frame.size};
         (void)bsp_video_write(&jpeg);
         capture_shot(&frame, session);
-        if (frame.samples) publish_view(frame.samples, session, &spare);
+        if (frame.samples) publish_view(&frame, session, &spare);
         dvp_stream_release();
         uint32_t ms = now - stats_at;
         if (ms >= 5000u) {
@@ -285,9 +285,9 @@ int bsp_camera_capture(bsp_camera_frame_t *frame)
     if (cam.shot.data) {
         *frame = cam.shot;
         cam.shot = (bsp_camera_frame_t){0};
-    } else if (cam.latest) {
-        *frame = (bsp_camera_frame_t){DVP_VIEW_W, DVP_VIEW_H, cam.latest, VIEW_BYTES};
-        cam.latest = NULL;
+    } else if (cam.latest.data) {
+        *frame = cam.latest;
+        cam.latest = (bsp_camera_frame_t){0};
         ++cam.view_count;
     }
     rtos_exit_critical(irq);
@@ -324,11 +324,11 @@ void bsp_camera_stop(void)
     cam.fresh_requested = false;
     cam.fault = false; /* A future session may retry a failed receiver start. */
     ++cam.generation;
-    uint8_t *data = cam.latest;
-    cam.latest = NULL;
+    bsp_camera_frame_t latest = cam.latest;
+    cam.latest = (bsp_camera_frame_t){0};
     rtos_exit_critical(irq);
     (void)rtos_set_semaphore(&cam.wake);
-    if (data) bk_psram_frame_buffer_free(data);
+    bsp_camera_free(&latest);
     bsp_camera_free(&shot);
 }
 

@@ -3,13 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <os/os.h>
+#include "camera_focus.h"
 
-#define DVP_VIEW_W 320u
-#define DVP_VIEW_H 240u
+#define DVP_VIEW_W FOCUS_WIDTH
+#define DVP_VIEW_H FOCUS_HEIGHT
 
 typedef struct {
     const uint8_t *jpeg;
     uint32_t size, sequence;
+    uint32_t preview_request;
     const uint32_t *samples; /* NULL if the strip sequence was incomplete. */
 } dvp_frame_t;
 

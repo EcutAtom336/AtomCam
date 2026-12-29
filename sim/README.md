@@ -24,4 +24,6 @@ sim/build/lvglsim -W 240 -H 320 # 可选竖屏预览
 
 完整模式用方向键或 WASD 移动焦点，Enter 确认，Space 为快门/返回。模拟磁盘 `.int_disk/`、`.ext_disk/` 建在运行目录下；图库和播放器可读其中的 `photo/` 和 `music/`。实况预览需要 V4L2 摄像头（默认 `/dev/video0`，可设 `BSP_CAMERA_DEVICE`）；录制和媒体播放另需 `ffmpeg`、`ffprobe`、`ffplay` 以及相应音频设备。无摄像头也可浏览 Home 和其他页面。LCD-only 不初始化上述服务，也不响应应用按键。
 
+相机中按上键开关 PEAK 红线和清晰度曲线，左右调 LOW/MID/HIGH，下键进入 5x，方向键移动、Enter 回中，长按下键一秒退出。模拟器按 V4L2 实际尺寸裁剪五分之一宽高，再适配窗口；1600×1200 输入配默认窗口时为原像素。测试 `focus_assist` 不需要摄像头。
+
 固件使用 BK SDK 自带的 LVGL 9.3，详见 [`embed/README.md`](../embed/README.md)。公共 Home 只使用两个版本共有的公开 API；完整媒体页面暂只在模拟器构建中启用。接口和媒体行为见 [`app/BSP.md`](../app/BSP.md)。

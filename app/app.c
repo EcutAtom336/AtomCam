@@ -32,6 +32,15 @@
 #endif
 
 static lv_timer_t * camera_timer = NULL;
+static focus_controls_t focus;
+
+static void apply_focus(void)
+{
+#ifdef ATOMCAM_EMBEDDED
+    atomcam_camera_set_preview(focus_request(focus.view));
+#endif
+    camera_ui_set_focus(focus.view);
+}
 #ifdef ATOMCAM_EMBEDDED
 static bsp_camera_frame_t preview_frame;
 static lv_image_dsc_t preview_image;
@@ -281,6 +290,7 @@ static void camera_update_timer_cb(lv_timer_t * timer)
     }
 #endif
     if(!camera_active) return;
+    if(focus_tick(&focus, lv_tick_get())) apply_focus();
 #ifdef ATOMCAM_EMBEDDED
     if(photo_requested && lv_tick_elaps(photo_requested_at) >= CAMERA_FRAME_TIMEOUT_MS) {
         photo_requested = false;
@@ -320,6 +330,12 @@ static void camera_update_timer_cb(lv_timer_t * timer)
          * alive until LVGL switches to its replacement. A shutter frame is
          * a full-size JPEG and goes only to storage, never to LVGL. */
         if(frame.width == preview_width && frame.height == preview_height) {
+            /* A key may have changed the window while this slot was filling. */
+            if(frame.preview_request != focus_request(focus.view)) {
+                bsp_camera_free(&frame);
+                return;
+            }
+            if(focus.view.peaking) camera_ui_focus_sample(frame.sobel_x10);
             lv_obj_t * image = camera_ui_get_viewfinder();
             bsp_camera_frame_t old = preview_frame;
             if(old.data) lv_image_cache_drop(&preview_image);
@@ -364,15 +380,9 @@ static void camera_update_timer_cb(lv_timer_t * timer)
                 camera_draw_buf = lv_draw_buf_create(out_w, out_h, LV_COLOR_FORMAT_RGB888, 0);
             }
             if(camera_draw_buf) {
-                for(uint32_t y = 0; y < out_h; y++) {
-                    const uint8_t * src = frame.data + (size_t)((uint64_t)y * cam_h / out_h) * cam_w * pixel_bytes;
-                    uint8_t * dst = camera_draw_buf->data + (size_t)y * camera_draw_buf->header.stride;
-                    for(uint32_t x = 0; x < out_w; x++) {
-                        uint32_t sx = (uint64_t)x * cam_w / out_w;
-                        const uint8_t * px = src + sx * 3;
-                        memcpy(dst + x * 3, px, 3);
-                    }
-                }
+                unsigned score = focus_sim_preview(focus.view, camera_draw_buf->data, out_w, out_h,
+                                                   camera_draw_buf->header.stride, frame.data, cam_w, cam_h);
+                if(focus.view.peaking) camera_ui_focus_sample(score);
                 lv_obj_t * image = camera_ui_get_viewfinder();
                 if(new_buffer) {
                     lv_obj_set_size(image, out_w, out_h);
@@ -497,6 +507,8 @@ static void on_main_ui_feature(main_ui_feature_t feature, void * user_data)
             }
 #endif
             camera_active = true;
+            focus_reset(&focus);
+            apply_focus();
             camera_ui_show();
 #ifdef ATOMCAM_EMBEDDED
             atomcam_photo_prepare();
@@ -706,6 +718,17 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
             return;
         }
     }
+    else if(camera_active) {
+#ifndef ATOMCAM_NO_VIDEO
+        if(key == BSP_KEY_ENTER && pressed && !focus.view.zoom && !recording_session) {
+            camera_video_mode = !camera_video_mode;
+            camera_ui_set_video_mode(camera_video_mode);
+            camera_ui_set_recording(false, 0);
+        }
+#endif
+        if(focus_key(&focus, key, pressed, lv_tick_get())) apply_focus();
+        return;
+    }
     else if(!pressed) return;
 
     if(main_ui_is_visible()) {
@@ -831,23 +854,6 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         }
         return;
     }
-
-#ifndef ATOMCAM_NO_VIDEO
-    if(camera_active) {
-        switch(key) {
-            case BSP_KEY_ENTER:
-                if(!recording_session) {
-                    camera_video_mode = !camera_video_mode;
-                    camera_ui_set_video_mode(camera_video_mode);
-                    camera_ui_set_recording(false, 0);
-                }
-                break;
-            default:
-                break;
-        }
-        return;
-    }
-#endif
 }
 
 static bool full_app_running;
@@ -900,9 +906,8 @@ static void app_init_full(int32_t width, int32_t height)
     main_ui_create(width, height, false);
     main_ui_set_callback(on_main_ui_feature, NULL);
 
-    if(camera_ok) {
-        init_camera_display();
-    }
+    /* Also time long-down in the simulator without a V4L2 device. */
+    init_camera_display();
 
     main_ui_show();
 
@@ -940,6 +945,8 @@ static void app_deinit_full(void)
     }
 #endif
     deinit_camera_display();
+    /* After long shutter, Home still references Camera as its previous screen. */
+    main_ui_destroy();
     camera_ui_destroy();
     settings_ui_destroy();
     gallery_ui_destroy();
@@ -947,7 +954,6 @@ static void app_deinit_full(void)
 #ifndef ATOMCAM_NO_PLAYER
     player_ui_destroy();
 #endif
-    main_ui_destroy();
 #ifdef ATOMCAM_EMBEDDED
     atomcam_photo_drain();
     home_shutter_pending = false;
