@@ -34,6 +34,8 @@
 - `embed/ap/lcd_display.c` 初始化面板和 GPIO6 背光。`native-sync` 保持 LVGL 320×240 横屏，`ui_port.c` 在原有刷屏缓冲中分块旋转 `(x,y) → (y,319-x)`，替代旧 `MADCTL=0xA0`。面板改用 `MADCTL=0x00`、`COLMOD=0x05`，窗口 `CASET=0..239`、`RASET=0..319`，控制器与帧描述符均为 240×320。ST7789P3 手册 §7.4.1 要求 WR 周期至少 66 ns，实际 WR 仍须在 FPC 上测量。
 - 无 TE 诊断：`lcd_display.c` 的 `ATOMCAM_LCD_MHZ` 默认 30（SDK 时钟档不等于实测 WR）。旧横屏版 10/20/30 档整帧约 32.65/16.33/10.90 ms，面板扫描周期约 17 ms。首帧前暂借 GPIO22、24–26、40–47 模拟 I8080 读取 `0x45`，恢复引脚后打印两行 `GSCAN`，时间为整组 16 次采样的总微秒数。检查行号是否在约 0–343 之间前进并回绕；恒值、越界或异常跳变需核对 RD 和数据线。显示任务每帧 `RAMWR` 前重新读取 GSCAN，等待第 286–334 行再开始写入，目标是落后本轮扫描、领先下一轮。此窗口按 30 档选择，低速档不可直接沿用。读值越界或等待超时（约 22 ms）则直接刷屏。`GSCAN sync` 报告未命中次数及最大等待时间；命中不代表实物一定无撕裂。缩短 UXGA 消隐前的实板 30 档测试已确认横屏方向不变、原有右上至左下的斜向撕裂消失，当时预览约 18 fps；一组 60 帧统计 `RAMWR to EOF` 平均 10899 µs、最大 10907 µs，`GSCAN sync` 未命中 0 次、最大等待 10313 µs。后续回归应同时核对动态画面和统计。进入相机连续预览，每 60 个有效样本打印 `RAMWR to EOF` 平均和最长耗时，测量从发送命令前到 SDK 在新帧 EOF 释放旧帧，含中断延迟，不是面板扫描周期。
 - `embed/ap/ui_port.c` 在 AP 单一任务中驱动 SDK 自带的 LVGL 9.3。LVGL 的 RGB565 绘图缓冲与 LCD 刷屏帧分离；两张刷屏帧在控制器释放后才会被复用。刷屏帧使用 SDK 的 `PIXEL_FMT_RGB565` 打开 BK7258 的 `pfc_pixel_reve`，调整每个 32 位字内两个像素的输出顺序；LVGL 缓冲布局和单个像素的两个字节不变。三张全屏缓冲共约 450 KiB PSRAM，不含 LVGL 对象和任务栈。
+- **DMA2D 预览复制**：`ui_dma2d.c` 挂接 SDK LVGL 9.3 的不透明 RGB565 软件混合分支，在非缓存 PSRAM 中对满足行宽、步长、对齐和范围要求的整行图块启动 M2M，完成后才继续绘制叠层。两线程串行使用 DMA2D；窄脏区和其他格式仍走软件路径。传输报错或等待完成超过 30 ms 时复位外设，确认空闲后由 LVGL 重做该块，本次启动不再尝试 DMA2D；如复位后仍忙则重启以免继续写入已复用的缓冲。串口 `LVGL RGB565 hook ready` 仅表示初始化成功，需在取景时确认 `RGB565 M2M done=1` 和随后每 512 块的累计计数。用 `Direct UXGA`、`Direct IRQ total` 和 `GSCAN sync` 分别核对普通取景、峰值、放大、录像时的吞吐、掉帧和同步。
+- **刷新范围**：每张原生 LCD 缓冲独立记录尚未更新的 16×16 块，初次填满，后续仅旋转有变化的块。两张缓冲都忙时合并变化，录像秒数和闪点未变时不重复刷新。实时画面整幅更新时依然需要 CPU 旋转整幅；为保留扫描同步，LCD 控制器仍整帧发送。离板测试 `python3 embed/tests/dma2d_firmware_test.py` 使用下文录像测试的依赖和 AP ELF，检查真实 LVGL 绘制调用及 DMA2D 寄存器写入，外设完成和超时由测试模拟。
 - `app/` 与 [Linux 模拟器](../sim/README.md) 共用应用页面。固件启用了 Camera、Gallery、Player、Files 和 Settings，支持录像和相册回放。Wi-Fi 尚未接入；不显示模拟电量或时钟。
 - `embed/ap/keypad.c` 在 AP UI 任务中约每 10 ms 轮询，按下和释放均做 25 ms 软件消抖。按键由板上电阻上拉，按下为低电平。开机时走 LVGL keypad；进入应用后向 BSP 回调发送按下/释放事件，松开当前键后才报告下一个。
 
@@ -107,6 +109,7 @@ Player 播放根目录 `music/` 下的 MP3、OGG、WAV 和 FLAC 文件，扩展�
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/home_idle_test.c -o /tmp/atomcam-home-idle-test && /tmp/atomcam-home-idle-test
+cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/lcd_damage_test.c -o /tmp/atomcam-lcd-test && /tmp/atomcam-lcd-test
 cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/jpeg_test.c -o /tmp/atomcam-jpeg-test && /tmp/atomcam-jpeg-test
 cc -std=c11 -O2 -Wall -Wextra -Werror -Iapp -Iembed/ap embed/tests/focus_test.c app/camera_focus.c -o /tmp/atomcam-focus-test && /tmp/atomcam-focus-test
 ff=embed/third_party/fatfs/source
