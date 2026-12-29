@@ -63,7 +63,11 @@ frame_buffer_t *photo_jpeg_decode(frame_buffer_t *jpeg)
         !jpeg_dimensions(data, length, &width, &height) || !begin_job()) return NULL;
     uint32_t bytes = width * height * 2;
     frame_buffer_t *out = frame_buffer_display_malloc(bytes);
-    if (!out) return NULL;
+    if (!out) {
+        BK_LOGW(TAG, "No contiguous display buffer for %ux%u JPEG (%u bytes)\r\n",
+                (unsigned)width, (unsigned)height, (unsigned)bytes);
+        return NULL;
+    }
     os_memset(data + length, 0, PHOTO_JPEG_PADDING);
 #if CONFIG_CACHE_ENABLE
     flush_dcache(data, length + PHOTO_JPEG_PADDING);

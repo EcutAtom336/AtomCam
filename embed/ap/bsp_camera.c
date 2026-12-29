@@ -136,6 +136,13 @@ static void camera_worker(beken_thread_arg_t arg)
             running = false;
         }
         if (!requested) {
+            /* A recycled preview can split the display heap between the freed
+             * DVP slots and the remaining space. Gallery needs 3750 KiB in
+             * one block even for a thumbnail. Don't pin it while asleep. */
+            if (spare) {
+                bk_psram_frame_buffer_free(spare);
+                spare = NULL;
+            }
             atomcam_gc2145_shutdown();
             if (quit) break;
             (void)rtos_get_semaphore(&cam.wake, BEKEN_WAIT_FOREVER);
@@ -207,7 +214,6 @@ static void camera_worker(beken_thread_arg_t arg)
             valid = bytes = 0;
         }
     }
-    if (spare) bk_psram_frame_buffer_free(spare);
     (void)rtos_set_semaphore(&cam.joined);
     rtos_delete_thread(NULL);
 }
