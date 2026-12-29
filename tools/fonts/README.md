@@ -2,16 +2,32 @@
 
 模拟器与 BK7258 共用 `app/fonts/` 下的 LVGL 4bpp 点阵字库。普通构建不需要原始字体或 Node.js。模拟器需 FreeType 开发包，固件直接链接 BK7258 SDK 的 FreeType，不需要开启 SDK 的 LVGL FreeType 插件。`app/app_font.h` 定义字号角色；创建页面用 `app_screen_create()` 继承 16px 正文字体。12/14px 使用 MiSans Medium，16px 使用 Regular，18/20px 使用 Demibold。各字号回退到同尺寸 Montserrat 以显示 LVGL 图标，主页大图标单独用 24px Montserrat。
 
-修改中文界面字符串后，在仓库根目录运行（需要 Python 3、Node.js 和 npm，首次使用 npx 需下载 lv_font_conv 1.5.3）：
+## 获取 MiSans（仅重新生成或测试外置字体时需要）
+
+1. 打开[小米 MiSans 官网](https://hyperos.mi.com/font/)，进入字体下载，阅读适用的许可协议，选择支持简体中文的 **MiSans**。将压缩包下载并解压到仓库外，例如 `~/Downloads/MiSans/`；如有内层压缩包，继续解压到能看到字体文件为止。
+2. 选择同一发行版本的静态 TTF 目录，不要选其他语种、可变字体或 Web 字体。脚本递归取各文件名的第一个匹配项，若有多个版本，应直接指定其中一个版本的目录。以下示例按解压后的实际路径调整，在仓库根目录的同一终端执行：
 
 ```sh
-python3 tools/fonts/generate_fonts.py --font-dir ~/Downloads/MiSans
+font_dir="$HOME/Downloads/MiSans/MiSans/ttf"
+regular="$font_dir/MiSans-Regular.ttf"
+ls "$font_dir/MiSans-Medium.ttf" "$regular" "$font_dir/MiSans-Demibold.ttf"
+```
+
+**不要提交独立字体**，包括下载包、解压目录、改名的 `ui.ttf` 和转换出的外置 `ui.acf`。忽略规则不能识别任意改名或打包的内容，提交前检查 `git diff --cached --name-only`。免费商用不等于可自由再分发；转换、嵌入和发布前须核对所用版本的许可，按要求保留版权和许可声明，未获相应授权不得分发。
+
+## 重新生成内置字体
+
+修改中文界面字符串后，需要 Python 3、Node.js 和 npm（首次使用 npx 需下载 lv_font_conv 1.5.3）。先按[模拟器](../../sim/README.md)和[固件](../../embed/README.md)说明准备对应构建环境：
+
+```sh
+python3 tools/fonts/generate_fonts.py --font-dir "$font_dir"
+cmake -S sim -B sim/build
 cmake --build sim/build -j
 ctest --test-dir sim/build --output-on-failure
 ./embed/build_bk7258.sh
 ```
 
-生成器扫描 `app/` 和 `embed/ap/` 顶层 `.c`、`.h` 的 UTF-8 字符串字面量，并包含可打印 ASCII。用 `--extra '你好世界'` 预留动态文字，每次重新生成都需传入。也可以用 `--font /path/to/font.ttf` 代替 `--font-dir`，以同一份转换器支持的 TTF/OTF 生成所有字号。缺字时生成失败，不替换现有字库。更新时一并提交五个生成文件，发布前核对所用字体的授权条件。
+生成器扫描 `app/` 和 `embed/ap/` 顶层 `.c`、`.h` 的 UTF-8 字符串字面量，并包含可打印 ASCII。用 `--extra '你好世界'` 预留动态文字，每次重新生成都需传入。也可以用 `--font /path/to/font.ttf` 代替 `--font-dir`，以同一份转换器支持的 TTF/OTF 生成所有字号。缺字时生成失败，不替换现有字库。检查 `git diff -- app/fonts/`，字体更新仅提交 `app/fonts/atomcam_font_{12,14,16,18,20}.c` 中的内置点阵数组及相关定义。
 
 内置字体不依赖存储挂载。模拟器冒烟测试检查主页、设置中文字形和图标回退；更换字体后还需检查行高、长文本及真机显示。
 
@@ -21,13 +37,13 @@ ctest --test-dir sim/build --output-on-failure
 
 没有 TF、未挂载、文件缺失或初始化失败时沿用板载盘 `0:` 的补字策略：依次尝试 `/system/fonts/ui.ttf`、`/system/fonts/ui.acf`，两者都不可用时仅使用内置字库。板载字库不覆盖内置菜单。每次只打开一个文件，不在两个存储卷间逐字回退。
 
-用读卡器把可信字体复制到 TF 卡后再启动设备。运行期间拔卡，已缓存字形仍可能显示，未缓存字形需要读盘时无法再使用旧挂载的文件；超出内置字库的内容可能缺字。插卡或换卡后重新启动应用加载新字体。模拟器可执行 `mkdir -p .ext_disk/system/fonts && cp .int_disk/system/fonts/ui.ttf .ext_disk/system/fonts/ui.ttf` 测试。
+用读卡器把可信字体复制到 TF 卡后再启动设备。运行期间拔卡，已缓存字形仍可能显示，未缓存字形需要读盘时无法再使用旧挂载的文件；超出内置字库的内容可能缺字。插卡或换卡后重新启动应用加载新字体。模拟器可执行 `mkdir -p .ext_disk/system/fonts && cp "$regular" .ext_disk/system/fonts/ui.ttf` 测试。
 
-模拟器的板载盘是当前工作目录的 `.int_disk`。使用可信的、含 Unicode 字符映射的可缩放字体，例：
+模拟器的板载盘是当前工作目录的 `.int_disk`。测试板载字体时先移走 `.ext_disk/system/fonts/ui.ttf`。使用可信的、含 Unicode 字符映射的可缩放字体，例：
 
 ```sh
 mkdir -p .int_disk/system/fonts
-cp ~/Downloads/MiSans/MiSans/ttf/MiSans-Regular.ttf .int_disk/system/fonts/ui.ttf
+cp "$regular" .int_disk/system/fonts/ui.ttf
 sim/build/test_font
 sim/build/lvglsim
 ```
@@ -38,10 +54,10 @@ sim/build/lvglsim
 
 ## ACF：预转换点阵方案
 
-在电脑上安装 Python 的 `Pillow` 和 `fonttools`，从仓库根目录执行：
+在电脑上安装 Python 的 `Pillow` 和 `fonttools`。要让 `test_font` 和应用实际使用 ACF，先移走两个模拟盘的 `ui.ttf`，否则测试会优先使用 TTF。从仓库根目录执行：
 
 ```sh
-python3 tools/fonts/pack_font.py ~/Downloads/MiSans/MiSans/ttf/MiSans-Regular.ttf \
+python3 tools/fonts/pack_font.py "$regular" \
     .int_disk/system/fonts/ui.acf
 sim/build/test_font   # 用真实字库检查“猫”字的五个字号
 sim/build/lvglsim
