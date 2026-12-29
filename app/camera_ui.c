@@ -37,6 +37,7 @@ static lv_obj_t * mode_camera = NULL;
 static lv_obj_t * mode_video = NULL;
 static lv_obj_t * recording_time = NULL;
 static lv_obj_t * recording_dot = NULL;
+static uint32_t recording_seconds;
 static bool video_mode = false;
 static lv_obj_t * camera_scr = NULL;
 
@@ -147,6 +148,7 @@ void camera_ui_create(int32_t width, int32_t height)
     lv_obj_set_style_bg_opa(hood, LV_OPA_COVER, 0);
 
     recording_time = lv_label_create(camera_scr);
+    recording_seconds = UINT32_MAX;
     lv_obj_set_style_text_color(recording_time, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(recording_time, APP_FONT_SMALL, 0);
     lv_obj_set_style_bg_color(recording_time, lv_color_hex(0x000000), 0);
@@ -233,14 +235,15 @@ void camera_ui_set_recording(bool recording, uint32_t elapsed_ms)
 {
     if(!recording_time || !recording_dot) return;
     uint32_t seconds = elapsed_ms / 1000;
-    lv_label_set_text_fmt(recording_time, "%02u:%02u:%02u",
-                          (unsigned)(seconds / 3600), (unsigned)((seconds / 60) % 60),
-                          (unsigned)(seconds % 60));
-    lv_obj_align(recording_time, LV_ALIGN_TOP_RIGHT, -22, 8);
-    if(video_mode && (!recording || (elapsed_ms / 500) % 2 == 0))
-        lv_obj_remove_flag(recording_dot, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_add_flag(recording_dot, LV_OBJ_FLAG_HIDDEN);
+    if(seconds != recording_seconds) {
+        lv_label_set_text_fmt(recording_time, "%02u:%02u:%02u",
+                              (unsigned)(seconds / 3600), (unsigned)((seconds / 60) % 60),
+                              (unsigned)(seconds % 60));
+        recording_seconds = seconds;
+    }
+    bool hidden = !video_mode || (recording && (elapsed_ms / 500) % 2 != 0);
+    if(hidden != lv_obj_has_flag(recording_dot, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_set_flag(recording_dot, LV_OBJ_FLAG_HIDDEN, hidden);
 }
 
 void camera_ui_navigate_left(void)
