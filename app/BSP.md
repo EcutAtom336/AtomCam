@@ -77,7 +77,10 @@ free space shows `?` until Enter is pressed on its row, then a spinner while loa
 simulator reports filesystem capacity, so both directories may show the same values
 when they reside on the same filesystem. The disk is selected at the start of each capture; removal during
 an active recording may interrupt that recording, and subsequent captures fall back.
-Existing `./photo/`, `./music/`, and `./app_config.txt` are not migrated automatically. JPEG saving uses libjpeg.
+Existing `./photo/`, `./music/`, and `./app_config.txt` are not migrated automatically.
+JPEG Quality (Low / Normal / High) selects libjpeg quality 75 / 90 / 95 for
+simulator photos only. On BK7258 the next preview session uses the selected
+hardware size target for both photos and MJPEG video.
 Simulator recording requires `ffmpeg` with MJPEG, AAC, ALSA and
 `-shortest_buf_duration` support, and an available microphone. It records
 30 fps MJPEG and mono 16 kHz AAC audio in MP4; set

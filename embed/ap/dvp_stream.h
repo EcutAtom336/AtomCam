@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <os/os.h>
+#include "app_config.h"
 
 #define DVP_VIEW_W 320u
 #define DVP_VIEW_H 240u
@@ -19,7 +20,7 @@ void dvp_stream_limit_preview(bool limit);
 
 /* CPU0 camera worker only, except the atomic sequence snapshot. A successful
  * acquire pins both buffers until release; neither pointer may escape. */
-bool dvp_stream_open(beken_semaphore_t *wake);
+bool dvp_stream_open(beken_semaphore_t *wake, jpeg_quality_t quality);
 void dvp_stream_close(void);
 void dvp_stream_log(void);
 int dvp_stream_acquire(dvp_frame_t *frame);

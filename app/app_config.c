@@ -56,6 +56,7 @@ void app_config_init(void)
     app_config.brightness = 80;
     app_config.volume = 50;
     app_config.media_storage = MEDIA_STORAGE_AUTO;
+    app_config.jpeg_quality = JPEG_QUALITY_NORMAL;
     app_config.battery_level = 85;
     app_config.cam_func_active = 0;
     app_config.cam_func_flash_on = 0;
@@ -74,9 +75,10 @@ void app_config_save(void)
 {
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
-                       "brightness=%d\nvolume=%d\nmedia_storage=%d\ncam_func_active=%d\n"
+                       "brightness=%d\nvolume=%d\nmedia_storage=%d\njpeg_quality=%d\ncam_func_active=%d\n"
                        "cam_func_flash_on=%d\ncam_func_exposure_value=%d\nwifi_enabled=%d\n",
                        app_config.brightness, app_config.volume, app_config.media_storage,
+                       (int)app_jpeg_quality(app_config.jpeg_quality),
                        app_config.cam_func_active, app_config.cam_func_flash_on,
                        app_config.cam_func_exposure_value, app_config.wifi_enabled == 1);
     size_t pos;
@@ -88,7 +90,9 @@ void app_config_save(void)
                   sizeof(app_config.wifi_ssid)) != 0 ||
        append_hex(buf, sizeof(buf), &pos, "wifi_password_hex", app_config.wifi_password,
                   sizeof(app_config.wifi_password)) != 0) return;
-    (void)bsp_settings_write(buf, pos);
+    if(bsp_settings_write(buf, pos) != 0) {
+        LV_LOG_WARN("Could not save settings");
+    }
 }
 
 void app_config_load(void)
@@ -122,6 +126,10 @@ void app_config_load(void)
                 app_config.media_storage = end != eq && *end == '\0' && errno != ERANGE &&
                                            value >= MEDIA_STORAGE_AUTO && value <= MEDIA_STORAGE_INTERNAL
                                            ? (int)value : MEDIA_STORAGE_AUTO;
+            }
+            else if(strcmp(line, "jpeg_quality") == 0) {
+                app_config.jpeg_quality = end != eq && *end == '\0' && errno != ERANGE
+                                          ? app_jpeg_quality(value) : JPEG_QUALITY_NORMAL;
             }
             else if(strcmp(line, "wifi_enabled") == 0) {
                 if(end != eq && *end == '\0' && errno != ERANGE && (value == 0 || value == 1))

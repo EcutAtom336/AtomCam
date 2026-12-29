@@ -5,6 +5,7 @@
 #include <lvgl.h>
 
 #include "app.h"
+#include "app_config.h"
 #include "font_bench.h"
 #include "bsp_storage.h"
 #include "hw_keys.h"
@@ -108,10 +109,22 @@ static bool smoke_test(lv_display_t *display, const uint16_t *pixels, bool lcd_o
         return false;
     }
     if (!has_glyph(lv_screen_active(), "存储位置", 0x5B58) ||
+        !has_glyph(lv_screen_active(), "JPEG Quality", 'Q') ||
         !has_glyph(lv_screen_active(), LV_SYMBOL_IMAGE, 0xF03E)) {
         fprintf(stderr, "Missing Settings text or icon glyph\n");
         return false;
     }
+    /* Brightness -> volume -> storage -> JPEG. Exercise both directions
+     * without changing a user's saved preference when --smoke runs. */
+    for (int i = 0; i < 3; ++i) press_key(HW_KEY_ID_DOWN);
+    int quality = app_config.jpeg_quality;
+    press_key(HW_KEY_ID_RIGHT);
+    if (app_config.jpeg_quality != (quality + 1) % JPEG_QUALITY_COUNT) {
+        fprintf(stderr, "Could not adjust JPEG quality\n");
+        return false;
+    }
+    press_key(HW_KEY_ID_LEFT);
+    if (app_config.jpeg_quality != quality) return false;
     press_key(HW_KEY_ID_SHUTTER);
     presented = false;
     lv_refr_now(display);
