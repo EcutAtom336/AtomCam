@@ -11,6 +11,7 @@
 #include <easyflash.h>
 #endif
 #include "usb_speed.h"
+#include "usb_log.h"
 
 #define TAG "AtomCam HID"
 #define SESSION_KEY "ac_usb_v2"
@@ -28,12 +29,13 @@ static const uint8_t report[] = {
     0x95,REPORT_SIZE, 0x09,2, 0xb1,2, 0x09,3, 0x81,2, 0xc0
 };
 static uint8_t descriptors[] = {
-    USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0, 0, 0, 0x1209, 0x0002, 0x0100, 1),
-    USB_CONFIG_DESCRIPTOR_INIT(34, 1, 1, USB_CONFIG_BUS_POWERED, 500),
+    USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, 0x1209, 0x0002, 0x0101, 1),
+    USB_CONFIG_DESCRIPTOR_INIT((34 + CDC_ACM_DESCRIPTOR_LEN), 3, 1, USB_CONFIG_BUS_POWERED, 500),
     9,4,0,0,1,3,0,0,0,
     9,0x21,0x11,1,0,1,0x22,sizeof(report),0,
     7,5,0x81,3,64,0,8,
-    ATOMCAM_USB_QUALIFIER,
+    USB_LOG_DESCRIPTORS,
+    10, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER, 0, 2, 0xef, 2, 1, 64, 1, 0,
     USB_LANGID_INIT(1033),
     16,3,'A',0,'t',0,'o',0,'m',0,'C',0,'a',0,'m',0,
     32,3,'A',0,'t',0,'o',0,'m',0,'C',0,'a',0,'m',0,' ',0,'C',0,'o',0,'n',0,'t',0,'r',0,'o',0,'l',0,
@@ -127,6 +129,7 @@ bool usb_control_open(void)
         atomcam_usb_register(descriptors);
         usbd_add_interface(&intf);
         usbd_add_endpoint(&input);
+        usb_log_register();
         registered = true;
     }
     __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
@@ -158,6 +161,7 @@ bool usb_control_sleep_close(void)
 void usb_control_poll(bool ready)
 {
     if (!opened) return;
+    usb_log_poll();
     unsigned old = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
     if (old != ACCEPTED) {
         if (old != ERROR_STATE) {

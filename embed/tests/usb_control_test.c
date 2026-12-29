@@ -51,16 +51,170 @@ static size_t ef_get_env_blob(const char *key, void *dst, size_t n, size_t *len)
 }
 static int ef_del_env(const char *key) { assert(key && stored); stored = false; return 0; }
 #include "../ap/usb_control.c"
+#include "../log_ring.h"
+static log_ring_t ring;
+static unsigned now, requests;
+#define MB_CHNL_UART1 10
+#define MB_CHNL_SET_TX_CMPL_ISR 3
+typedef struct { unsigned unused; } mb_chnl_cmd_t;
+typedef struct { struct { int state; } hdr; uintptr_t ack_data1, ack_data2; } mb_chnl_ack_t;
+static void (*reply)(void *, mb_chnl_ack_t *);
+static uint32_t rtos_get_time(void) { return now; }
+static int mb_chnl_open(int id, void *arg) { assert(id == 10 && !arg && !reply); return 0; }
+static int mb_chnl_ctrl(int id, int cmd, void (*cb)(void *, mb_chnl_ack_t *))
+{
+    assert(id == 10 && cmd == 3);
+    reply = cb;
+    return 0;
+}
+static void mb_chnl_close(int id) { assert(id == 10); }
+static int mb_chnl_write(int id, mb_chnl_cmd_t *cmd)
+{
+    assert(id == 10 && cmd && reply);
+    mb_chnl_ack_t ack = {{0}, (uintptr_t)&ring, sizeof(ring)};
+    if (++requests > 1) reply(NULL, &ack);
+    return 0;
+}
+#include "../ap/usb_log.c"
 #include "usb_speed_test.h"
+static struct usbd_interface *interfaces[3];
+static struct usbd_endpoint *endpoints[4];
+static unsigned n_interfaces, n_endpoints, writes, reads;
+static uint32_t pending;
+static bool busy;
+void atomcam_usb_try_poll(void (*poll)(void)) { poll(); }
 void atomcam_usb_register(uint8_t *d)
 {
     check_usb_speeds(d, true);
     unsigned pos = 0;
     while (pos < sizeof(descriptors) && d[pos]) pos += d[pos];
-    assert(pos == sizeof(descriptors) - 1 && d[20] == 34);
+    assert(pos == sizeof(descriptors) - 1 && d[20] == 100 && d[22] == 3);
+    assert(d[4] == 0xef && d[5] == 2 && d[6] == 1);
+    assert(!memcmp(d + 18 + 34, (uint8_t[]){8, 11, 1, 2, 2, 2, 1, 0}, 8));
+    assert(d[18 + 72] == LOG_NOTIFY && d[18 + 88] == LOG_OUT && d[18 + 95] == LOG_IN);
+    n_interfaces = n_endpoints = 0;
 }
-void usbd_add_endpoint(struct usbd_endpoint *ep) { assert(ep->ep_addr == 0x81); }
-void usbd_add_interface(struct usbd_interface *iface) { assert(iface == &intf); }
+void usbd_add_endpoint(struct usbd_endpoint *ep)
+{
+    assert(n_endpoints < 4);
+    endpoints[n_endpoints++] = ep;
+}
+void usbd_add_interface(struct usbd_interface *iface)
+{
+    assert(n_interfaces < 3);
+    interfaces[n_interfaces++] = iface;
+}
+int usbd_ep_start_read(uint8_t ep, uint8_t *buf, uint32_t n)
+{
+    assert(ep == LOG_OUT && buf && n == 512);
+    ++reads;
+    return 0;
+}
+int usbd_ep_start_write(uint8_t ep, const uint8_t *buf, uint32_t n)
+{
+    assert(ep == LOG_IN && buf == tx && n && n <= 512 && n % 64);
+    assert(!pending);
+    if (busy) return -3;
+    pending = n;
+    ++writes;
+    return 0;
+}
+static void finish_tx(void)
+{
+    assert(pending);
+    endpoints[3]->ep_cb(LOG_IN, pending);
+    pending = 0;
+}
+static void check_log(void)
+{
+    assert(n_interfaces == 3 && interfaces[0] == &intf && interfaces[2] != interfaces[1]);
+    assert(n_endpoints == 4 && endpoints[0] == &input && endpoints[1]->ep_addr == LOG_NOTIFY);
+    assert(endpoints[2]->ep_addr == LOG_OUT && endpoints[3]->ep_addr == LOG_IN);
+    struct usbd_interface *comm = interfaces[1];
+    uint8_t coding[7] = {0}, *buf = coding;
+    uint32_t len = 7;
+    struct usb_setup_packet setup = {0xa1, 0x21, 0, 1, 7};
+    assert(!comm->class_interface_handler(&setup, &buf, &len) && len == 7 && coding[1] == 0xc2);
+    coding[1] = 0x96;
+    setup = (struct usb_setup_packet){0x21, 0x20, 0, 1, 6};
+    assert(comm->class_interface_handler(&setup, &buf, &len) < 0);
+    setup.wLength = 7;
+    assert(!comm->class_interface_handler(&setup, &buf, &len) && !len);
+    setup = (struct usb_setup_packet){0xa1, 0x21, 0, 1, 7};
+    coding[1] = 0;
+    assert(!comm->class_interface_handler(&setup, &buf, &len) && coding[1] == 0x96);
+
+    uint8_t sample[512];
+    for (unsigned i = 0; i < sizeof(sample); ++i) sample[i] = i;
+    log_ring_append(&ring, sample, sizeof(sample));
+    usb_control_poll(false);
+    usb_control_poll(false);
+    assert(requests == 1 && !log_source);
+    now = 1000;
+    usb_control_poll(false);
+    assert(requests == 2 && log_source == &ring);
+    comm->notify_handler(USBD_EVENT_CONFIGURED, NULL);
+    endpoints[2]->ep_cb(LOG_OUT, 12);
+    usb_control_poll(false);
+    assert(reads == 2 && !writes); /* not open yet */
+    setup = (struct usb_setup_packet){0x21, 0x22, 3, 1, 0};
+    assert(!comm->class_interface_handler(&setup, &buf, &len));
+    busy = true;
+    usb_control_poll(false);
+    assert(!writes && !cursor);
+    busy = false;
+    usb_control_poll(false);
+    assert(pending == 511 && !memcmp(tx, sample, pending));
+    log_ring_append(&ring, sample, 63);
+    usb_control_poll(false);
+    assert(writes == 1 && !memcmp(tx, sample, pending));
+    finish_tx();
+    comm->notify_handler(USBD_EVENT_SUSPEND, NULL);
+    usb_control_poll(false);
+    assert(!pending);
+    comm->notify_handler(USBD_EVENT_RESUME, NULL);
+    usb_control_poll(false);
+    assert(pending == 63 && tx[0] == 255 && !memcmp(tx + 1, sample, 62));
+    comm->notify_handler(USBD_EVENT_RESET, NULL);
+    pending = 0;
+    comm->notify_handler(USBD_EVENT_CONFIGURED, NULL);
+    usb_control_poll(false);
+    assert(!pending);
+    assert(!comm->class_interface_handler(&setup, &buf, &len));
+    usb_control_poll(false);
+    assert(pending == 63 && tx[0] == 255); /* retry aborted IN */
+    finish_tx();
+    usb_control_poll(false);
+    assert(pending == 1 && tx[0] == 62);
+    finish_tx();
+    setup.wValue = 0;
+    assert(!comm->class_interface_handler(&setup, &buf, &len));
+    log_ring_append(&ring, sample, 1);
+    usb_control_poll(false);
+    assert(!pending);
+}
+
+static void check_ring(void)
+{
+    log_ring_t r = {0};
+    uint8_t src[sizeof(r.bytes) + 7], dst[sizeof(r.bytes)];
+    for (unsigned i = 0; i < sizeof(src); ++i) src[i] = i;
+    uint32_t pos = 0;
+    log_ring_append(&r, src, sizeof(src));
+    uint32_t n = log_ring_peek(&r, &pos, dst, sizeof(dst));
+    assert(pos == 7 && n == sizeof(dst) - 7);
+    pos += n;
+    assert(log_ring_peek(&r, &pos, dst + n, 7) == 7);
+    assert(!memcmp(dst, src + 7, sizeof(dst)));
+    pos = 7;
+    r.reserved++; /* writer started overwriting our oldest byte */
+    assert(!log_ring_peek(&r, &pos, dst, sizeof(dst)));
+    pos = r.reserved = r.published = UINT32_MAX - 1;
+    log_ring_append(&r, src, 5);
+    assert(log_ring_peek(&r, &pos, dst, sizeof(dst)) == 2);
+    pos += 2;
+    assert(log_ring_peek(&r, &pos, dst + 2, 3) == 3 && !memcmp(src, dst, 5));
+}
 static int send(unsigned cmd, const char *target)
 {
     struct usb_setup_packet setup = {0x21, 9, 0x300, 0, 48};
@@ -72,7 +226,9 @@ static int send(unsigned cmd, const char *target)
 }
 int main(void)
 {
+    check_ring();
     assert(!usb_control_boot().mode && usb_control_open());
+    check_log();
     assert(!usb_control_connected());
     intf.notify_handler(USBD_EVENT_CONFIGURED, NULL);
     assert(usb_control_connected());
@@ -104,5 +260,5 @@ int main(void)
     sync_failure = true;
     usb_control_poll(true);
     assert(!locked && !stored && state == ERROR_STATE);
-    puts("USB HID control tests passed");
+    puts("USB HID + CDC ACM log tests passed");
 }

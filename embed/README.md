@@ -355,6 +355,20 @@ ATOMCAM_SPI1_SCOPE=1 ./build_bk7258.sh
 - **分频影响传输耗时**：第 3→4 档保持 APLL 校准字 `0x8973CA6F`，只把 DIV 从 6 改为 2，耗时从 1671 降到 836 μs。第 12 档回到相同参考配置为 834 μs。第 6 档相对第 4 档的批内吞吐量仅提高约 11.5%，且 26～40 MHz 耗时并不严格单调，不能反推出 APLL 锁定范围或确认 40 MHz 已实现。
 - **后续对照**：仅发送 DMA 长突发的手动测量见上方 12 档实板记录。CS 始终保持高电平，本次未验证 NAND 高速模式或读写稳定性，不调整正常固件选频策略。
 
+## USB 虚拟串口日志（CDC-ACM）
+
+普通固件在硬件检测完成后枚举为 `1209:0002` 复合设备：接口 0 仍是 HID 控制，接口 1、2 是 CDC-ACM。用 Type-C 数据线连接即可，不用按键切换模式。Linux 先用 `ls -l /dev/serial/by-id/` 确认 AtomCam 对应的 `ttyACM*`，再打开串口，例如：
+
+```sh
+python3 -m serial.tools.miniterm /dev/ttyACM4 115200  # 端口按实际替换；Ctrl+] 退出
+```
+
+- H1 UART0 保持 115200 和原有 CLI、下载功能。USB 只输出日志，主机需拉高 DTR（一般串口工具打开时自动设置），改波特率不会改变 UART，写入的数据会被丢弃。可同时监听 H1 与 USB，按快门进入 Home、拍照或插拔 TF，对照两路日志，并用 `./embed/ota_bk7258.sh --info` 验证 HID 仍可用。
+- CP 在 UART 发送入口将本核和 AP 转发的日志写入 8 KiB 环形缓冲，AP 通过空闲的 `MB_CHNL_UART1` 获取地址。打开串口后补发尚未读取的近期日志；未连接、主机读取慢或 UI 忙时，旧内容可能被覆盖，不阻塞 UART。Bootloader 及绕过 Shell 的直接串口输出不镜像。
+- F5 U 盘、远程存储/升级和 F2 HS Bench 使用独立 USB 模式，切换时串口会断开，恢复 HID 后需重新打开。诊断固件和完整启动、升级过程仍请看 H1。
+
+**实板验证**（`2b40eb1-dirty_20261229-222238`）：Linux 下 HID 和 CDC-ACM 均以 480M 枚举。首次打开收到 2676 字节、43 行，包含 CP `Requesting AP boot`、AP `READY` 和 `Hardware checks complete`；同期 27 次 HID 版本/状态读取均通过。反复开关串口、切换 DTR 和 9600/115200 共 10 轮，未重复发送启动日志，写入测试字符串无回显。远程单盘存储模式下 ACM 断开，安全弹出后恢复，读取到 `USB storage started` 和 `USB storage stopped`。此次未接 H1，未做 UART 同步比对或 FS 实测。
+
 ## USB HS Bench（纯内存双向测速）
 
 板载盘就绪后，在空闲的 `Hardware check` 页按 **F2（左）**，设备从 HID 切换为 `1209:0003`（`AtomCam / HS Bench`）。不共享磁盘，不读写测试文件，不触发 OTA。接数据线，Linux 端在仓库根目录执行（仅需 Python 3 标准库，权限不足时按下文重新安装最新 udev 规则，退出后再进入测速）：
@@ -373,7 +387,7 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -isystem ../armino/bk_avdk_smp/ap/i
 
 ## USB 移动存储（开机手动进入）
 
-- 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。进 Home 时只保留 HID 控制通道，不自动共享文件；从 Home 也可由电脑发命令让设备重启进入单盘传输模式，见下文。
+- 本板没有 VBUS 检测。用 Type-C **数据线**连接电脑，在 `Hardware check` 板载盘挂载成功后按 **F5（右）**，也可先按 F5 再接线。进 Home 时保留 HID 控制和 CDC-ACM 日志，不自动共享文件；从 Home 也可由电脑发命令让设备重启进入单盘传输模式，见下文。
 - 只导出已挂载的板载 SD NAND（LUN 0）和进入时已挂载的 TF（可选 LUN 1），不导出启动 NOR。**两个盘都可写**，包括 `0:/app_config.txt`；首次测试先备份，不要接受电脑的格式化提示。盘符和卷标由电脑及文件系统决定。
 - 在电脑上安全弹出全部磁盘，拔线后按 **F2（左）** 结束 USB，确认重新挂载成功，再按快门进入 Home。拔线不会自动退出，不能用 F2 代替电脑安全弹出。传输时不要拔卡、换卡或断电；换 TF 请先退出再重新进入。TF 拔出一旦被采样就会锁定为无介质，直到退出。
 - HID 和 MSC 均启用 USB 2.0 HS 协商，支持 FS 回退。`ap/usb_musb.c` 仅包装本项目 AP 的 SDK MUSB 设备驱动，不修改共享 SDK。`ap/usb_speed.h` 按 SETUP 时的 HSMODE 选择配置或另一速率配置；两种模式均提供 Device Qualifier。MSC Bulk 包长 HS 512 / FS 64 字节，HID 轮询周期均为 8 ms。实机用 `lsusb -t` 检查两种模式分别为 `480M`（HS）或 `12M`（FS），用 `lsusb -v -d 1209:0001` 检查 MSC 两个端点的 `wMaxPacketSize`，再用测试盘做文件读写回校。仅凭 `bcdUSB 2.00` 不能判断协商速率。
@@ -392,7 +406,7 @@ cc -std=c11 -Wall -Wextra -Werror -Iembed/ap -Iembed/third_party/fatfs/source \
 
 首次先通过下文所述的手动 V2 拖拽升级或 UART 安装支持 HID 的固件。旧固件不会响应电脑控制命令。使用 Type-C 数据线，先备份，保证供电；全程只连接一台 AtomCam，使用同一 USB 端口。**只连接可信电脑**：HID 命令没有身份验证，主机可要求重启、读写整个板载盘并安装固件，CRC 不是数字签名。
 
-电脑需 Python 3、Linux hidraw、diskseq（建议内核 5.15+）、支持 renameat2 的 libc、udisks2，以及本地会话的挂载和 SG_IO 弹出权限。使用 systemd-logind 的开发机可选安装限定设备的 udev 规则（授予本地活动用户 HID、HS Bench 和板载整盘读写权，勿用于不可信外设），然后重新连接一次：
+电脑需 Python 3、Linux hidraw、diskseq（建议内核 5.15+）、支持 renameat2 的 libc、udisks2，以及本地会话的挂载和 SG_IO 弹出权限。使用 systemd-logind 的开发机可选安装限定设备的 udev 规则（授予本地活动用户 HID、CDC-ACM 日志、HS Bench 和板载整盘读写权，勿用于不可信外设），然后重新连接一次：
 
 ```sh
 sudo install -m 0644 embed/70-atomcam.rules /etc/udev/rules.d/
