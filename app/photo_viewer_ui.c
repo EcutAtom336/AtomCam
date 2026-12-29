@@ -27,8 +27,10 @@ static bool media_pending;
 static gallery_media_op_t media_op;
 static void media_tick(lv_timer_t * timer);
 #endif
-#if !defined(ATOMCAM_EMBEDDED) || !defined(ATOMCAM_NO_VIDEO)
+#ifndef ATOMCAM_EMBEDDED
 static lv_draw_buf_t * fs_buf = NULL;
+#elif !defined(ATOMCAM_NO_VIDEO)
+static lv_image_dsc_t video_image;
 #endif
 
 static lv_obj_t * dialog_cont = NULL;
@@ -49,6 +51,13 @@ static lv_obj_t * video_status = NULL;
 static void video_stop(void)
 {
     if(video_timer) { lv_timer_delete(video_timer); video_timer = NULL; }
+#ifdef ATOMCAM_EMBEDDED
+    if(video_image.data) {
+        lv_image_set_src(fs_img, NULL);
+        lv_image_cache_drop(&video_image);
+        video_image = (lv_image_dsc_t){0};
+    }
+#endif
     if(video_player) { bsp_video_player_close(video_player); video_player = NULL; }
     if(video_status) { lv_obj_delete(video_status); video_status = NULL; }
 }
@@ -73,15 +82,30 @@ static void video_tick(lv_timer_t * timer)
     LV_UNUSED(timer);
     bsp_video_player_frame frame;
     int result = bsp_video_player_poll(video_player, &frame);
-    if(result == BSP_VIDEO_PLAYER_FRAME && fs_buf && frame.width == (int)fs_buf->header.w &&
-       frame.height == (int)fs_buf->header.h) {
+    if(result == BSP_VIDEO_PLAYER_FRAME && frame.width == scr_w && frame.height == scr_h) {
+#ifdef ATOMCAM_EMBEDDED
+        /* Like the viewfinder, keep the displayed PSRAM slot pinned instead
+         * of allocating an additional full-screen LVGL draw buffer. */
+        bool first = !video_image.data;
+        if(!first) lv_image_cache_drop(&video_image);
+        video_image = (lv_image_dsc_t){
+            .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                       .w = frame.width, .h = frame.height, .stride = frame.stride},
+            .data = (const uint8_t *)frame.rgb565, .data_size = frame.stride * frame.height,
+        };
+        if(first) {
+            lv_image_set_src(fs_img, &video_image);
+            lv_obj_center(fs_img);
+        }
+#else
         for(int y = 0; y < frame.height; y++) {
-            const uint8_t * src = frame.rgb24 + y * frame.stride;
             uint16_t * dst = (uint16_t *)((uint8_t *)fs_buf->data + y * fs_buf->header.stride);
+            const uint8_t * src = frame.rgb24 + y * frame.stride;
             for(int x = 0; x < frame.width; x++, src += 3)
                 dst[x] = (uint16_t)(((src[0] >> 3) << 11) | ((src[1] >> 2) << 5) | (src[2] >> 3));
         }
         lv_image_cache_drop(fs_buf);
+#endif
         lv_obj_invalidate(fs_img);
     } else if(result == BSP_VIDEO_PLAYER_ERROR || result == BSP_VIDEO_PLAYER_EOF) {
         if(result == BSP_VIDEO_PLAYER_ERROR && video_status) lv_label_set_text(video_status, "视频播放失败");
@@ -211,7 +235,7 @@ static void clear_media(void)
     gallery_media_free_image(photo_image);
     photo_image = NULL;
 #endif
-#if !defined(ATOMCAM_EMBEDDED) || !defined(ATOMCAM_NO_VIDEO)
+#ifndef ATOMCAM_EMBEDDED
     if(fs_buf) {
         lv_image_cache_drop(fs_buf);
         lv_draw_buf_destroy(fs_buf);
@@ -369,12 +393,17 @@ void photo_viewer_ui_show(const char * filepath, int index, int total)
         video_paused = true;
         int w = scr_w;
         int h = scr_h;
+#ifdef ATOMCAM_EMBEDDED
+        fs_img = lv_image_create(fs_cont);
+        video_player = bsp_video_player_open(filepath, w, h, 1);
+#else
         fs_buf = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
         if(fs_buf) {
             memset(fs_buf->data, 0, fs_buf->data_size);
             show_image(fs_buf);
             video_player = bsp_video_player_open(filepath, w, h, 1);
         }
+#endif
         video_status = lv_label_create(fs_cont);
         lv_label_set_text(video_status, video_player ? "--:-----:-----%%-S" : "视频播放失败");
         lv_obj_set_style_text_color(video_status, lv_color_hex(0xffffff), 0);

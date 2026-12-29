@@ -113,6 +113,7 @@ CONFIG_AT_MAX_PORT_CNT=1
 #
 # ASR Service
 #
+# CONFIG_ASR_SERVICE is not set
 # end of ASR Service
 
 #
@@ -282,7 +283,7 @@ CONFIG_ADK_USE_PSRAM=y
 #
 # Onboard_mic_stream
 #
-# CONFIG_ADK_ONBOARD_MIC_STREAM is not set
+CONFIG_ADK_ONBOARD_MIC_STREAM=y
 # end of Onboard_mic_stream
 
 #

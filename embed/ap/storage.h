@@ -94,7 +94,7 @@ bool atomcam_tf_bench_set(uint32_t hz);
 #else
 enum { ATOMCAM_TF_PASSES = 8 };
 #endif
-/* JPEG and F3 payload only, under storage lock. Allow direct NAND CMD25 DMA. */
+/* Photo, movie and F3 payload, under storage lock. Allow direct NAND CMD25 DMA. */
 FRESULT atomcam_storage_write_data(FIL *file, const void *src, UINT bytes, UINT *written);
 void atomcam_nand_stats_reset(void);
 atomcam_nand_stats_t atomcam_nand_stats(void);

@@ -29,7 +29,7 @@ static uint32_t after_name(const char *name)
         n = n * 10u + digit;
     }
     if (p - name < 8 || (strcasecmp(p, ".BMP") && strcasecmp(p, ".JPG") &&
-                         strcasecmp(p, ".JPEG") && strcasecmp(p, ".TMP"))) return 0;
+                         strcasecmp(p, ".JPEG") && strcasecmp(p, ".MP4") && strcasecmp(p, ".TMP"))) return 0;
     return n == UINT32_MAX ? n : n + 1;
 }
 

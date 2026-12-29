@@ -140,7 +140,11 @@ int bsp_video_start(int width, int height)
     char *argv[] = {"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", dimensions,
         "-framerate", "30", "-i", "pipe:0", "-f", "alsa", "-i", (char *)audio,
-        "-c:v", "mpeg4", "-c:a", "aac", "-shortest", "-f", "mp4", video.path, NULL};
+        "-c:v", "mjpeg", "-threads:v", "1", "-pix_fmt", "yuvj422p", "-q:v", "5",
+        "-c:a", "aac", "-ar", "16000", "-ac", "1", "-b:a", "32k",
+        /* Bound FFmpeg's shortest-stream sync queue: a live audio source
+         * must not stall the video pipe past the stop timeout. */
+        "-shortest", "-shortest_buf_duration", "0.2", "-f", "mp4", video.path, NULL};
     rc = posix_spawn_file_actions_init(&actions);
     if(rc) { errno = rc; goto fail; }
     rc = posix_spawn_file_actions_adddup2(&actions, pipefd[0], STDIN_FILENO);

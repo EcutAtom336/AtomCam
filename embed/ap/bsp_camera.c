@@ -1,4 +1,5 @@
 #include "bsp_camera.h"
+#include "bsp_video.h"
 #include "atomcam_gc2145.h"
 #include "dvp_stream.h"
 #include "photo_pixels.h"
@@ -186,6 +187,9 @@ static void camera_worker(beken_thread_arg_t arg)
         last_frame = now;
         ++valid;
         bytes += frame.size;
+        /* Forward the compressed frame before releasing its DMA slot. */
+        const bsp_camera_frame_t jpeg = {WIDTH, HEIGHT, (uint8_t *)frame.jpeg, frame.size};
+        (void)bsp_video_write(&jpeg);
         capture_shot(&frame, session);
         if (frame.samples) publish_view(frame.samples, session, &spare);
         dvp_stream_release();

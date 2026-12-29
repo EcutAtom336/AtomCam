@@ -2,8 +2,8 @@
 
 The Linux simulator and BK7258 firmware share the application entry point and
 the page sources listed in `sources.cmake`. Both platforms initialize their own
-LVGL display first. BK7258 builds Camera, Gallery, Player, Files and Settings; the
-simulator additionally builds video and simulated Wi-Fi services.
+LVGL display first. Both build Camera, Gallery, Player, Files and Settings,
+including video recording and playback. Simulated Wi-Fi is Linux-only.
 `app_init_lcd_only(width, height)` lets the simulator preview Home without
 initializing storage, input or media.
 
@@ -23,10 +23,12 @@ implementations are in `sim/bsp/`:
   the corresponding disk row and pressing Enter. Media paths are interpreted
   by the platform decoder: LVGL on Linux, FatFs on BK7258.
 - `bsp_photo.h`: save a frame; its callback is synchronous on successful save.
-- `bsp_video.h`: start/stop recording and submit packed camera frames. The Linux
-  backend owns the encoder process and audio capture.
+- `bsp_video.h`: record MJPEG + AAC-LC in MP4. Linux submits BGR24 preview
+  frames. On BK7258 the DVP worker submits hardware JPEGs directly, not the
+  LCD preview. The microphone clocks recording; finalization is asynchronous.
 - `bsp_video_player.h`: open existing video files and poll decoded frames.
-  The simulator implements this with `ffmpeg`/`ffplay`.
+  The simulator implements this with `ffmpeg`/`ffplay`. BK7258 reads its own
+  MP4 recordings through FatFs and returns RGB565 frames for the LCD.
 - `bsp_audio.h`: enumerate audio tracks and control audio playback, pause and volume.
 - `bsp_settings.h`: read/write configuration data and obtain the current time.
 - `bsp_system.h`: platform action when Shutter is pressed on the home screen.
@@ -76,8 +78,9 @@ simulator reports filesystem capacity, so both directories may show the same val
 when they reside on the same filesystem. The disk is selected at the start of each capture; removal during
 an active recording may interrupt that recording, and subsequent captures fall back.
 Existing `./photo/`, `./music/`, and `./app_config.txt` are not migrated automatically. JPEG saving uses libjpeg.
-Video recording requires `ffmpeg` with MPEG-4, AAC and ALSA support, and an
-available microphone. It records MPEG-4 video and AAC audio in MP4; set
+Simulator recording requires `ffmpeg` with MJPEG, AAC, ALSA and
+`-shortest_buf_duration` support, and an available microphone. It records
+30 fps MJPEG and mono 16 kHz AAC audio in MP4; set
 `BSP_AUDIO_DEVICE` to select an ALSA input (the default is `default`). The
 simulator gallery uses `ffmpeg` and `ffplay` for video and audio playback, and
 `ffprobe` to obtain video duration;

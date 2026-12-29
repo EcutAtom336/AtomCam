@@ -52,6 +52,7 @@ static bool photo_slow;
 #ifndef ATOMCAM_NO_VIDEO
 static bool camera_video_mode = false;
 static bool recording_session = false;
+static bool recording_finishing;
 static uint32_t recording_started_at;
 #endif
 static int32_t preview_width, preview_height;
@@ -217,9 +218,15 @@ static void camera_shutter_long(void)
 {
 #ifndef ATOMCAM_NO_VIDEO
     if(recording_session) {
+#ifdef ATOMCAM_EMBEDDED
+        atomcam_video_finish();
+        recording_finishing = true;
+        camera_ui_show_status("正在保存...", lv_color_hex(0xffffff));
+#else
         if(bsp_video_stop() != 0)
             camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
         recording_session = false;
+#endif
         camera_ui_set_recording(false, 0);
         return;
     }
@@ -286,19 +293,20 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 #endif
 #ifndef ATOMCAM_NO_VIDEO
     if(recording_session && !bsp_video_is_recording()) {
-        bsp_video_stop();
-        recording_session = false;
+        bool saved = bsp_video_stop() == 0;
+        recording_session = recording_finishing = false;
         camera_ui_set_recording(false, 0);
-        camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
+        camera_ui_show_status(saved ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_CLOSE " Record failed",
+                              lv_color_hex(saved ? 0x00ff00 : 0xff6060));
     }
-    if(recording_session)
+    if(recording_session && !recording_finishing)
         camera_ui_set_recording(true, lv_tick_elaps(recording_started_at));
 #endif
     if(!bsp_camera_is_ready()) return;
 
     bsp_camera_frame_t frame = {0};
     if(bsp_camera_capture(&frame) == 0) {
-#ifndef ATOMCAM_NO_VIDEO
+#if !defined(ATOMCAM_NO_VIDEO) && !defined(ATOMCAM_EMBEDDED)
         if(recording_session && bsp_video_write(&frame) != 0) {
             bsp_video_stop();
             recording_session = false;
@@ -444,26 +452,29 @@ static void capture_photo(void)
 
 static void camera_shutter_short(void)
 {
-#if defined(ATOMCAM_EMBEDDED)
+#ifdef ATOMCAM_EMBEDDED
     if(photo_requested || photo_saving) return;
+#endif
+#ifndef ATOMCAM_NO_VIDEO
+    if(camera_video_mode && !recording_session) {
+        if(!bsp_camera_is_ready() || bsp_video_start(bsp_camera_width(), bsp_camera_height()) != 0) {
+            camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
+            return;
+        }
+        recording_session = true;
+        recording_started_at = lv_tick_get();
+        camera_ui_show_status("", lv_color_hex(0xffffff));
+        camera_ui_set_recording(true, 0);
+        return;
+    }
+    if(recording_finishing) return;
+#endif
+#ifdef ATOMCAM_EMBEDDED
     atomcam_camera_request_fresh_frame();
     photo_requested = true;
     photo_requested_at = lv_tick_get();
-#elif defined(ATOMCAM_NO_VIDEO)
-    capture_photo();
 #else
-    if(!camera_video_mode || recording_session) {
-        capture_photo();
-        return;
-    }
-    if(!bsp_camera_is_ready() || bsp_video_start(bsp_camera_width(), bsp_camera_height()) != 0) {
-        camera_ui_show_status(LV_SYMBOL_CLOSE, lv_color_hex(0xff0000));
-        return;
-    }
-    recording_session = true;
-    recording_started_at = lv_tick_get();
-    camera_ui_show_status("", lv_color_hex(0xffffff));
-    camera_ui_set_recording(true, 0);
+    capture_photo();
 #endif
 }
 
@@ -820,7 +831,7 @@ static void hw_key_callback(bsp_key_t key, bool pressed, void * user_data)
         return;
     }
 
-#if !defined(ATOMCAM_EMBEDDED) && !defined(ATOMCAM_NO_VIDEO)
+#ifndef ATOMCAM_NO_VIDEO
     if(camera_active) {
         switch(key) {
             case BSP_KEY_ENTER:
@@ -870,7 +881,7 @@ static void app_init_full(int32_t width, int32_t height)
     camera_ui_create(width, height);
 #ifndef ATOMCAM_NO_VIDEO
     camera_video_mode = false;
-    recording_session = false;
+    recording_session = recording_finishing = false;
 #endif
     camera_ui_set_video_mode(false);
     camera_ui_set_recording(false, 0);
