@@ -37,6 +37,9 @@ static uint32_t preview_request;
 
 void atomcam_camera_set_preview(uint32_t request)
 {
+    /* Validate the packed BSP request before the ISR uses it for SRAM offsets. */
+    focus_view_t view = focus_view(request);
+    if (view.col > FOCUS_STEPS || view.row > FOCUS_STEPS || view.sensitivity > 2) return;
     __atomic_store_n(&preview_request, request, __ATOMIC_RELAXED);
 }
 

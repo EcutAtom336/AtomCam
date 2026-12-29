@@ -110,6 +110,15 @@ int main(void)
     press(HW_KEY_ID_RIGHT, 60);
     CHECK(label("HIGH"));
     advance(5000); /* Fill the scrolling trace. */
+    unsigned trace = 0;
+    for(int y = HEIGHT - 50; y < HEIGHT; ++y)
+        for(int x = 0; x < WIDTH / 2; ++x)
+            if(pixels[y][x] == lv_color_to_u16(lv_color_hex(0x68ffd5))) ++trace;
+    CHECK(trace >= 112);
+    memset(scene, 60, sizeof(scene));
+    advance(160);
+    CHECK(label("Sobel 0.0 Y/px") && pixels[120][143] != red);
+    camera_init(NULL, 0, 0);
     press(HW_KEY_ID_DOWN, 60);
     CHECK(pixels[120][79] == red && pixels[120][143] != red);
     lv_obj_t *hint = label("长按" LV_SYMBOL_DOWN "退出");

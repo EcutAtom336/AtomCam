@@ -1,4 +1,7 @@
 /* cc -std=c11 -Wall -Wextra -Werror -Iembed/ap embed/tests/lcd_damage_test.c -o /tmp/lcd-test && /tmp/lcd-test */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

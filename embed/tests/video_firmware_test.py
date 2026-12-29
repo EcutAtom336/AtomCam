@@ -150,7 +150,8 @@ def check_backpressure(fw, source, size):
     fw.hook('rtos_pop_from_queue', pop)
     call = fw.call
     assert call('bsp_video_start', 320, 240) == 0
-    frame = fw.alloc(16, struct.pack('<IIII', 320, 240, source, size))
+    # Embedded bsp_camera_frame_t also carries two preview-only words.
+    frame = fw.alloc(24, struct.pack('<IIIIII', 320, 240, source, size, 0, 0))
     assert call('bsp_video_write', frame) == 0
     call('capture_audio', 0)
     assert len(packets) == capacity > 0
@@ -179,7 +180,7 @@ def check_snapshot(fw, source, jpeg):
     fw.hook('rtos_lock_mutex_timeout', lock)
     call = fw.call
     assert call('bsp_photo_init') == 0
-    frame = fw.alloc(16, struct.pack('<IIII', 320, 240, source, len(jpeg)))
+    frame = fw.alloc(24, struct.pack('<IIIIII', 320, 240, source, len(jpeg), 0, 0))
     path = fw.alloc(32, b'0:/photo/IMG00001.JPG\0')
     assert call('atomcam_photo_save_on', frame, 2) == 0xffffffff
     assert call('f_stat', path, 0) == 4  # Timeout did not reserve a name.
