@@ -146,7 +146,8 @@ void main_ui_destroy(void)
 void main_ui_show(void)
 {
     if(!main_scr) return;
-    if(lv_scr_act() != main_scr) prev_scr = lv_scr_act();
+    /* Keep the original screen: feature screens are destroyed before Home. */
+    if(!prev_scr && lv_scr_act() != main_scr) prev_scr = lv_scr_act();
     status_bar_create(main_scr, scr_width);
     status_bar_set_visible(true);
     status_bar_set_title(display_only ? "主页 | 仅显示" : "主页");

@@ -29,8 +29,7 @@ target_link_libraries(lvgl PUBLIC JPEG::JPEG PNG::PNG m)
 set(app_dir "${CMAKE_CURRENT_SOURCE_DIR}/../app")
 include("${app_dir}/sources.cmake")
 
-add_executable(lvglsim
-    main.c
+add_library(sim_common OBJECT
     ${ATOMCAM_APP_CORE}
     ${ATOMCAM_APP_FULL}
     bsp/bsp_audio.c
@@ -41,14 +40,15 @@ add_executable(lvglsim
     bsp/bsp_storage.c
     bsp/bsp_font.c
     bsp/bsp_system.c
-    bsp/bsp_video.c
-    bsp/camera.c
     bsp/hw_keys.c
     bsp/linux_video_player.c
     bsp/photo_saver.c
 )
-target_include_directories(lvglsim PRIVATE "${app_dir}" bsp)
-target_link_libraries(lvglsim PRIVATE lvgl::lvgl SDL2::SDL2 Threads::Threads Freetype::Freetype)
+target_include_directories(sim_common PUBLIC "${app_dir}" bsp)
+target_link_libraries(sim_common PUBLIC lvgl::lvgl SDL2::SDL2 Threads::Threads Freetype::Freetype)
+
+add_executable(lvglsim main.c bsp/bsp_video.c bsp/camera.c)
+target_link_libraries(lvglsim PRIVATE sim_common)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -67,6 +67,12 @@ if(BUILD_TESTING)
     endif()
     set(test_data "${CMAKE_CURRENT_BINARY_DIR}/test-data")
     file(MAKE_DIRECTORY "${test_data}/lcd" "${test_data}/full" "${test_data}/font-test/.int_disk/system/fonts")
+    file(MAKE_DIRECTORY "${test_data}/camera")
+    add_executable(test_camera_ui tests/camera_ui.c)
+    target_link_libraries(test_camera_ui PRIVATE sim_common)
+    add_test(NAME camera_ui COMMAND test_camera_ui WORKING_DIRECTORY "${test_data}/camera")
+    set_tests_properties(camera_ui PROPERTIES TIMEOUT 10)
+
     add_executable(test_font tests/font.c bsp/bsp_font.c ${ATOMCAM_FONTS})
     target_include_directories(test_font PRIVATE "${app_dir}" bsp)
     target_link_libraries(test_font PRIVATE lvgl::lvgl Threads::Threads Freetype::Freetype)
