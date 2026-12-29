@@ -12,6 +12,9 @@ extern "C" {
  * UI calls are serialized. finish requests asynchronous flush; poll until
  * is_recording is false, then always call stop to reap and check the result. */
 void atomcam_video_finish(void);
+/* stop returns this only when a complete, playable prefix was published
+ * after sustained backpressure. A failed write or close still returns -1. */
+#define BSP_VIDEO_SAVED_EARLY 1
 #else
 /* Linux: calls must be serialized. 0 means success, -1 means failure (errno is set).
  * A worker samples the latest packed BGR24 frame at 30 fps, repeating it as

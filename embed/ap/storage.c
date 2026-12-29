@@ -89,6 +89,11 @@ static bool diag_early, diag_align_rx;
 #endif
 static atomcam_nand_stats_t nand_stats;
 
+uint32_t atomcam_storage_clock_hz(unsigned drive)
+{
+    return drive < FF_VOLUMES ? data_clock_hz[drive] : 0;
+}
+
 void atomcam_nand_stats_reset(void) { nand_stats = (atomcam_nand_stats_t){0}; }
 atomcam_nand_stats_t atomcam_nand_stats(void) { return nand_stats; }
 static uint8_t probe_reference[SECTOR_SIZE] __attribute__((aligned(4)));
@@ -1011,7 +1016,7 @@ static uint32_t init_onboard_nand(bool conservative)
     }
     BK_LOGI(TAG, "SD NAND DS SCK=%u Hz read=%s write=%s\r\n",
             selected, nand_pipe ? "DMA+PIPE" : "POLL",
-            nand_pipe ? "JPEG/F3 CMD25 DMA+CRC, other POLL" : "POLL");
+            nand_pipe ? "JPEG/MP4/F3 CMD25 DMA+CRC, other POLL" : "POLL");
 #endif
     data_clock_hz[DISK_NAND] = selected;
     BK_LOGI(TAG, "onboard SD NAND detected (SPI1, MID=0x%02x, OCR=0x%08lx, %lu sectors, nominal SCK=%u Hz)\r\n",
@@ -2090,6 +2095,11 @@ static void tf_format_confirmed(void)
 bool atomcam_storage_acquire(void)
 {
     return storage_mutex && rtos_lock_mutex(&storage_mutex) == BK_OK;
+}
+
+bool atomcam_storage_acquire_timeout(uint32_t timeout_ms)
+{
+    return storage_mutex && rtos_lock_mutex_timeout(&storage_mutex, timeout_ms) == BK_OK;
 }
 
 bool atomcam_storage_try_acquire(void)

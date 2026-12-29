@@ -13,6 +13,10 @@ typedef struct {
     const uint32_t *samples; /* NULL if the strip sequence was incomplete. */
 } dvp_frame_t;
 
+/* Under recording pressure sample only one preview in three. JPEG capture
+ * and the shutter continue at sensor rate. Safe from the recording task. */
+void dvp_stream_limit_preview(bool limit);
+
 /* CPU0 camera worker only, except the atomic sequence snapshot. A successful
  * acquire pins both buffers until release; neither pointer may escape. */
 bool dvp_stream_open(beken_semaphore_t *wake);

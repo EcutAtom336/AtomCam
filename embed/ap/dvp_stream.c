@@ -30,6 +30,13 @@ _Static_assert(PHOTO_JPEG_MAX_BYTES % 32 == 0, "Separate DMA and sampled cache l
  * A nonzero ready size pins the other slot for the worker. If it falls
  * behind, reuse the writing slot rather than overwrite a published one. */
 static uint32_t sequence;
+static bool limit_preview;
+
+void dvp_stream_limit_preview(bool limit)
+{
+    __atomic_store_n(&limit_preview, limit, __ATOMIC_RELAXED);
+}
+
 static struct {
     frame_buffer_t *buffers[2];
     uint8_t *slot[2];
@@ -37,7 +44,7 @@ static struct {
     beken_semaphore_t *wake;
     unsigned writing, strip, first_bank;
     uint32_t ready, ready_sequence;
-    bool complete, missed;
+    bool complete, missed, skip_view;
     volatile bool active, failed, corrupt;
     unsigned eof, fifo, resolution, slow, frame_errors, dma_errors, dropped;
     unsigned strips[2], vsync, resets, incomplete, invalid;
@@ -89,9 +96,13 @@ static void strip_isr(yuv_buf_unit_t unit, void *arg)
     unsigned bank = arg == &stream.strips[1];
     ++stream.strips[bank];
     unsigned n = stream.strip++;
-    if (!n) stream.first_bank = bank;
+    if (!n) {
+        stream.first_bank = bank;
+        /* Latch at the first strip: never publish a partially sampled view. */
+        stream.skip_view = __atomic_load_n(&limit_preview, __ATOMIC_RELAXED) && stream.eof % 3u;
+    }
     if (n >= HEIGHT / 8 || ((n & 1u) ^ stream.first_bank) != bank) stream.missed = true;
-    if (stream.missed || stream.corrupt) return;
+    if (stream.missed || stream.corrupt || stream.skip_view) return;
     const uint32_t *src = (const uint32_t *)(encoder.cache + bank * STRIP_BYTES);
 #if CONFIG_CACHE_ENABLE
     flush_dcache((void *)src, STRIP_BYTES);
@@ -157,7 +168,7 @@ static void jpeg_isr(jpeg_unit_t unit, void *arg)
         ++stream.dropped;
     } else {
         /* Keep this slot untouched until the worker finishes validation. */
-        stream.complete = complete;
+        stream.complete = complete && !stream.skip_view;
         stream.ready_sequence = seq;
         stream.writing ^= 1u;
         __atomic_store_n(&stream.ready, size, __ATOMIC_RELEASE);

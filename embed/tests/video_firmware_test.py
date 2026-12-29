@@ -92,6 +92,8 @@ def mount_disk(fw):
     fs = fw.alloc(4096)
 
     def volume(drive, out, *_):
+        if drive != 0:
+            return 1  # No external TF card
         if out:
             fw.cpu.mem_write(out, struct.pack('<I', fs))
         return 2  # ATOMCAM_VOLUME_MOUNTED
@@ -114,6 +116,81 @@ def mount_disk(fw):
     opt = fw.alloc(24, b'\x09')  # FM_FAT | FM_SFD
     assert fw.call('f_mkfs', root, opt, fw.alloc(8192), 8192) == 0
     assert fw.call('f_mount', fs, root, 1) == 0
+
+
+def check_backpressure(fw, source, size):
+    # Hold the writer off the CPU until the real producer fills its queue.
+    # Then drain with the real writer. No media write has failed in this case.
+    packets = []
+    capacity = 0
+
+    def init(handle, name, item_size, depth):
+        nonlocal capacity
+        assert item_size == 4
+        capacity = depth
+        fw.cpu.mem_write(handle, struct.pack('<I', 1))
+
+    def push(handle, item, *_):
+        if len(packets) == capacity:
+            return -1
+        packets.append(bytes(fw.cpu.mem_read(item, 4)))
+
+    def pop(handle, item, *_):
+        if not packets:
+            return -1
+        fw.cpu.mem_write(item, packets.pop(0))
+
+    for name in ('rtos_enter_critical', 'rtos_exit_critical', 'rtos_create_thread',
+                 'rtos_core1_create_thread', 'rtos_delete_thread', 'rtos_deinit_queue',
+                 'bk_psram_frame_buffer_free'):
+        fw.hook(name, lambda *_: 0)
+    fw.hook('bk_psram_frame_buffer_malloc', lambda pool, n, *_: fw.alloc(n))
+    fw.hook('rtos_init_queue', init)
+    fw.hook('rtos_push_to_queue', push)
+    fw.hook('rtos_pop_from_queue', pop)
+    call = fw.call
+    assert call('bsp_video_start', 320, 240) == 0
+    frame = fw.alloc(16, struct.pack('<IIII', 320, 240, source, size))
+    assert call('bsp_video_write', frame) == 0
+    call('capture_audio', 0)
+    assert len(packets) == capacity > 0
+    assert fw.cpu.mem_read(fw.symbols['limit_preview'], 1) == b'\x01'
+    call('write_movie', 0)
+    assert not packets and call('bsp_video_stop') == 1  # BSP_VIDEO_SAVED_EARLY
+    assert fw.cpu.mem_read(fw.symbols['limit_preview'], 1) == b'\x00'
+    path = fw.alloc(32, b'0:/photo/IMG00002.MP4\0')
+    movie = call('video_file_open', path)
+    assert movie and call('MP4_has_index', movie)
+    assert call('MP4_video_frames', movie) == call('MP4_audio_samples', movie) == capacity
+    assert call('video_file_close', movie, 0)
+    print(f'Queue saturation: saved all {capacity} queued pairs')
+
+
+def check_snapshot(fw, source, jpeg):
+    # Simulate a blocked disk first, then a video write releasing the mutex
+    # after 201 ms (the observed worst frame write). No RTOS scheduler needed.
+    waits = iter([3000, 201])
+
+    def lock(mutex, timeout, *_):
+        assert mutex == fw.symbols['storage_mutex'] and 0 < timeout <= 2000
+        return 0 if next(waits) <= timeout else -1
+
+    fw.cpu.mem_write(fw.symbols['storage_mutex'], struct.pack('<I', 1))
+    fw.hook('rtos_lock_mutex_timeout', lock)
+    call = fw.call
+    assert call('bsp_photo_init') == 0
+    frame = fw.alloc(16, struct.pack('<IIII', 320, 240, source, len(jpeg)))
+    path = fw.alloc(32, b'0:/photo/IMG00001.JPG\0')
+    assert call('atomcam_photo_save_on', frame, 2) == 0xffffffff
+    assert call('f_stat', path, 0) == 4  # Timeout did not reserve a name.
+    assert call('atomcam_photo_save_on', frame, 2) == 0
+    file, data, length = fw.alloc(2048), fw.alloc(len(jpeg) + 1), fw.alloc(4)
+    assert call('f_open', file, path, 1) == 0
+    assert call('f_read', file, data, len(jpeg) + 1, length) == 0
+    assert call('f_close', file) == 0
+    assert int.from_bytes(fw.cpu.mem_read(length, 4), 'little') == len(jpeg)
+    assert fw.cpu.mem_read(data, len(jpeg)) == jpeg
+    print('Snapshot during MP4 recording: timeout and successful handoff checked')
 
 
 def check_movie(fw):
@@ -153,7 +230,9 @@ def check_movie(fw):
     movie = call('video_file_create', 2, 320, 240)
     assert movie
     audio *= 70  # Exceed the 16 KiB index cache and test backwards seeks.
-    for au in audio:
+    for i, au in enumerate(audio):
+        if i == 16:
+            check_snapshot(fw, source, jpeg)
         assert call('MP4_write_frame', movie, source, len(jpeg)) == 0
         fw.cpu.mem_write(buf, au)
         assert call('MP4_write_audio', movie, buf, len(au)) == 0
@@ -191,6 +270,8 @@ def check_movie(fw):
         subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-i', clip, '-f', 'null', '-'], check=True)
         print(f"MJPEG + AAC-LC: {len(audio)} pairs, {video['duration']} seconds")
 
+    check_backpressure(fw, source, len(jpeg))
+
     # FatFs returns FR_OK with a short write on a full volume. Do not publish
     # a truncated recording or remove the previous, successfully closed file.
     movie = call('video_file_create', 2, 320, 240)
@@ -200,7 +281,7 @@ def check_movie(fw):
     assert not call('video_file_close', movie, 1)
     assert call('f_stat', path, 0) == 0
     for suffix in ['MP4', 'TMP', 'TMP.idx']:
-        name = f'0:/photo/IMG00001.{suffix}\0'.encode()
+        name = f'0:/photo/IMG00003.{suffix}\0'.encode()
         assert call('f_stat', fw.alloc(40, name), 0) == 4  # FR_NO_FILE
 
 

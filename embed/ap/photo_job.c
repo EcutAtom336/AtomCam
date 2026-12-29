@@ -38,8 +38,8 @@ static void save_worker(beken_thread_arg_t arg)
     /* Pairs with submit's publication of the owned frame. */
     int result = -1;
     if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == WRITING) {
-        /* An immediate shutter press must not fail the storage try-lock
-         * because of our own reservation. Only this worker waits, not LVGL. */
+        /* Finish our own ID reservation before starting the bounded wait
+         * for other storage users. Only this worker waits, not LVGL. */
         wait_for_prepare();
         result = atomcam_photo_save_on(&pending, pending_preference);
         bsp_camera_free(&pending);

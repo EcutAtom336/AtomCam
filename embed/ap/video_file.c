@@ -19,7 +19,8 @@
 static struct {
     FIL movie, index;
     char final[32], tmp[32], idx[36];
-    unsigned drive;
+    unsigned drive, clock_hz;
+    unsigned bytes, wait_ms, write_ms, dma, blocks, busy_us;
     WORD mount;
     bool writing, failed, created, indexed;
     void *cache;
@@ -61,12 +62,32 @@ static ssize_t clip_write(struct bk_file *file, const void *data, size_t bytes)
 {
     UINT written = 0;
     if (!io.writing || io.failed) return -1;
+    uint32_t start = rtos_get_time();
     if (!atomcam_storage_acquire()) { io.failed = true; return -1; }
+    uint32_t locked = rtos_get_time();
+    io.wait_ms += locked - start;
+    /* Photo saves can reset the NAND counters between calls. Sample deltas
+     * inside this write's lock, never reset the shared counters here. */
+    atomcam_nand_stats_t before = atomcam_nand_stats();
     FRESULT rc = atomcam_storage_write_data(file->f_data, data, bytes, &written);
+    atomcam_nand_stats_t after = atomcam_nand_stats();
     atomcam_storage_release();
+    io.write_ms += rtos_get_time() - locked;
+    io.bytes += written;
+    io.dma += after.dma_write_blocks - before.dma_write_blocks;
+    io.blocks += after.multi_blocks - before.multi_blocks + after.single_blocks - before.single_blocks;
+    io.busy_us += after.data_busy_us - before.data_busy_us + after.stop_busy_us - before.stop_busy_us;
     /* The SDK's VFS wrapper does not reliably propagate short writes. */
     if (rc != FR_OK || written != bytes) io.failed = true;
     return io.failed ? -1 : (ssize_t)written;
+}
+
+void video_file_log_io(void)
+{
+    unsigned speed = io.write_ms ? (unsigned)((uint64_t)io.bytes * 1000 / 1024 / io.write_ms) : 0;
+    BK_LOGI("AtomCam video", "REC IO %u: %u KiB/s write=%u lock=%u ms NAND DMA=%u/%u busy=%u ms\r\n",
+            io.drive, speed, io.write_ms, io.wait_ms, io.dma, io.blocks, io.busy_us / 1000);
+    io.bytes = io.write_ms = io.wait_ms = io.dma = io.blocks = io.busy_us = 0;
 }
 
 static off_t clip_seek(struct bk_file *file, off_t offset, int whence)
@@ -114,6 +135,7 @@ static bool create_files(int preference)
         ? ATOMCAM_STORAGE_EXTERNAL_DRIVE : ATOMCAM_STORAGE_INTERNAL_DRIVE;
     if (atomcam_storage_volume(drive, &fs) != ATOMCAM_VOLUME_MOUNTED) return false;
     io.drive = drive;
+    io.clock_hz = atomcam_storage_clock_hz(drive);
     io.mount = fs->id;
     char dir[16];
     snprintf(dir, sizeof(dir), "%u:/photo", drive);
@@ -149,7 +171,11 @@ mp4_t *video_file_create(int preference, unsigned width, unsigned height)
     }
     if (mp4 && !io.failed) {
         MP4_set_video(mp4, width, height, 1000.0 / VIDEO_SAMPLE_MS, MP4_CODEC_MJPEG);
-        if (!MP4_set_audio(mp4, 1, 16000, 16, MP4_CODEC_AAC)) return mp4;
+        if (!MP4_set_audio(mp4, 1, 16000, 16, MP4_CODEC_AAC)) {
+            BK_LOGI("AtomCam video", "REC start %s clock=%u Hz slot=%u ms\r\n",
+                    io.final, io.clock_hz, VIDEO_SAMPLE_MS);
+            return mp4;
+        }
     }
     video_file_close(mp4, false);
     return NULL;

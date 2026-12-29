@@ -293,11 +293,12 @@ static void camera_update_timer_cb(lv_timer_t * timer)
 #endif
 #ifndef ATOMCAM_NO_VIDEO
     if(recording_session && !bsp_video_is_recording()) {
-        bool saved = bsp_video_stop() == 0;
+        int result = bsp_video_stop();
         recording_session = recording_finishing = false;
         camera_ui_set_recording(false, 0);
-        camera_ui_show_status(saved ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_CLOSE " Record failed",
-                              lv_color_hex(saved ? 0x00ff00 : 0xff6060));
+        if(result < 0) camera_ui_show_status(LV_SYMBOL_CLOSE " Record failed", lv_color_hex(0xff6060));
+        else if(result > 0) camera_ui_show_status("存储较慢，已提前保存", lv_color_hex(0xffd580));
+        else camera_ui_show_status(LV_SYMBOL_OK " Saved", lv_color_hex(0x00ff00));
     }
     if(recording_session && !recording_finishing)
         camera_ui_set_recording(true, lv_tick_elaps(recording_started_at));

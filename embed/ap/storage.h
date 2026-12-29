@@ -56,6 +56,8 @@ bool atomcam_tf_format_request(uint32_t token);
  * context only; may block). Release it only after successful acquire.
  * A TF removal invalidates open handles; reopen files after reinsertion. */
 bool atomcam_storage_acquire(void);
+/* Bounded wait for background jobs; same ownership rules as acquire. */
+bool atomcam_storage_acquire_timeout(uint32_t timeout_ms);
 
 /* Successful begin holds the lock. Release to cancel or commit before reset-only sleep. */
 bool atomcam_storage_sleep_begin(void);
@@ -73,6 +75,8 @@ void atomcam_storage_release(void);
 
 /* Log both drives without issuing media I/O. Hold the storage lock. */
 void atomcam_storage_log_status(void);
+/* Selected clock, not a measured rate. Caller holds the storage lock. */
+uint32_t atomcam_storage_clock_hz(unsigned drive);
 
 /* Per-operation counters, accessed only under the storage lock. */
 typedef struct {

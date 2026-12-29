@@ -13,6 +13,7 @@
 #define TAG "AtomCam photo"
 #define PHOTO_CHUNK_BYTES (16u * 1024u)
 #define PHOTO_PROGRESS_MS 2000u
+#define PHOTO_LOCK_WAIT_MS 2000u
 #define PHOTO_TF_BUDGET_MS 20000u
 /* Allow for SPI1 clock fallback and card programming latency. */
 #define PHOTO_NAND_BUDGET_MS 60000u
@@ -159,10 +160,13 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
         width != (uint32_t)frame->width || height != (uint32_t)frame->height) return -1;
 
     const uint32_t started = rtos_get_time();
-    if (!atomcam_storage_try_acquire()) {
-        BK_LOGW(TAG, "Photo save skipped: storage busy\r\n");
+    /* The save worker owns this exact shutter frame. Wait out a concurrent
+     * MP4 write instead of discarding the photo on transient contention. */
+    if (!atomcam_storage_acquire_timeout(PHOTO_LOCK_WAIT_MS)) {
+        BK_LOGW(TAG, "Photo storage lock failed after %u ms\r\n", (unsigned)(rtos_get_time() - started));
         return -1;
     }
+    unsigned lock_ms = rtos_get_time() - started;
     uint32_t bytes = frame->size;
     BK_LOGI(TAG, "Direct JPEG: %u bytes\r\n", (unsigned)bytes);
     unsigned drive = photo_drive(preference);
@@ -231,8 +235,8 @@ int atomcam_photo_save_on(const bsp_camera_frame_t *frame, int preference)
     atomcam_storage_release();
 
     unsigned elapsed = (unsigned)(rtos_get_time() - started);
-    BK_LOGI(TAG, "Photo I/O %u: create=%lu write=%lu sync+close=%lu publish=%lu ms\r\n",
-            drive, (unsigned long)create_ms, (unsigned long)write_ms,
+    BK_LOGI(TAG, "Photo I/O %u: lock=%u create=%lu write=%lu sync+close=%lu publish=%lu ms\r\n",
+            drive, lock_ms, (unsigned long)create_ms, (unsigned long)write_ms,
             (unsigned long)sync_close_ms, (unsigned long)publish_ms);
     unsigned blocks = stats.single_blocks + stats.multi_blocks;
     if (stats.cmd24 || stats.cmd25) {
