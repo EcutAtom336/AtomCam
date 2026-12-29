@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PORT="${PORT:-/dev/serial/by-id/usb-wch.cn_WCH-Link_67148F06EBF1-if02}"
+PORT="${PORT:-}"
 BUILD="$SCRIPT_DIR/build/bk7258/embed"
 if [[ -z ${IMAGE:-} ]]; then
     IMAGE="$BUILD/package/all-app.bin"
@@ -22,7 +22,8 @@ usage() {
 用法：flash_bk7258.sh [--port PATH] [--image PATH] [--loader PATH] [--dry-run]
 
 也可通过 PORT、IMAGE、BK_LOADER 环境变量指定参数。默认 loader 为 embed/.venv/bin/bk_loader。
-默认使用 WCH-Link by-id 串口，将当前构建的完整 all-app_<版本>.bin 写入 Flash 0x0。
+必须通过 --port 或 PORT 指定串口，--port 优先。用 ls -l /dev/serial/by-id/ 确认目标 WCH-Link UART。
+默认将当前构建的完整镜像写入 Flash 0x0；--dry-run 仅预览，不烧录。
 EOF
 }
 
@@ -37,6 +38,10 @@ while (($#)); do
     esac
 done
 
+if [[ -z "$PORT" || "$PORT" == -* ]]; then
+    printf '请用 ls -l /dev/serial/by-id/ 确认目标 WCH-Link UART，再通过 --port PATH 或 PORT 指定串口。\n' >&2
+    exit 2
+fi
 if [[ ! -e "$PORT" ]]; then
     printf '串口不存在：%s\n检查 WCH-Link 连接，或用 --port 指定正确的 by-id/tty 设备。\n' "$PORT" >&2
     exit 1

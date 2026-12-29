@@ -8,7 +8,7 @@
 
 ```sh
 cmake -S sim -B sim/build \
-  -DFETCHCONTENT_SOURCE_DIR_LVGL=/home/zhujiatao/my_proj/lv_port_linux/lvgl
+  -DFETCHCONTENT_SOURCE_DIR_LVGL=/path/to/lvgl
 cmake --build sim/build -j
 ctest --test-dir sim/build --output-on-failure
 
