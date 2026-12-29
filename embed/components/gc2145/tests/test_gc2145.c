@@ -80,7 +80,8 @@ int main(void)
     }
     assert(gc2145_init(1600, 1200, GC2145_YUYV) == 0);
     assert(regs[0xf8] == 0x84 && regs[0xfa] == 0);
-    assert(pair(0x05) == 0x156 && pair(0x07) == 0x80);
+    /* UXGA direct JPEG: the measured 22 fps mode uses HB=224, VB=32. */
+    assert(pair(0x05) == 224 && pair(0x07) == 32);
     assert(pair(GC2145_ROW) == 0 && pair(GC2145_COL) == 0);
     assert(regs[GC2145_SUBSAMPLE] == 0x11 && regs[GC2145_FORMAT] == 2);
     stale_ratio = 3;
