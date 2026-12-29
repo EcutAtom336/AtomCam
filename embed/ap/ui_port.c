@@ -277,6 +277,9 @@ static void ui_task(beken_thread_arg_t arg)
     lv_obj_remove_flag(boot, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(boot, lv_color_hex(0x1a1a1a), 0);
     boot_label(boot, "AtomCam | 硬件检测", 16);
+    lv_obj_t *font_credit = boot_label(boot, "Font: Xiaomi MiSans", 16);
+    lv_obj_set_style_text_color(font_credit, lv_color_hex(0xaab4c0), 0);
+    lv_obj_align(font_credit, LV_ALIGN_TOP_RIGHT, -16, 16);
     boot_result(boot_label(boot, "", 48), "LCD", "OK", true);
     lv_obj_t *camera = boot_label(boot, "GC2145: 检测中...", 72);
     lv_obj_t *nand = boot_label(boot, "SD NAND: 检测中...", 96);
