@@ -1,5 +1,6 @@
 # Optional for a trusted development workstation with systemd-logind.
-# Scope access to HID, the RAM benchmark and the whole disk of MSC LUN 0 only.
+# Scope access to HID, the ACM log, the RAM benchmark and the whole disk of MSC LUN 0 only.
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0002", ATTRS{manufacturer}=="AtomCam", ATTRS{product}=="AtomCam Control", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="0003", ATTR{manufacturer}=="AtomCam", ATTR{product}=="HS Bench", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0002", ATTRS{manufacturer}=="AtomCam", ATTRS{product}=="AtomCam Control", TAG+="uaccess"
 SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNELS=="*:*:*:0", ENV{.ATOMCAM_LUN0}="1"

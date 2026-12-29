@@ -1,12 +1,13 @@
 #pragma once
 #include <components/cherryusb/usbd_core.h>
 
-/* Both personalities use USB 2.0, per-interface classes, one configuration. */
+/* Standalone MSC and HS Bench use per-interface classes. */
 #define ATOMCAM_USB_QUALIFIER \
     10, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER, 0, 2, 0, 0, 0, 64, 1, 0
 
 bool atomcam_usb_high_speed(void);
 void atomcam_usb_register(uint8_t *descriptors);
+void atomcam_usb_try_poll(void (*poll)(void));
 
 /* CherryUSB walks the entire registered list when opening endpoints, so a
  * second configuration tree would open the other speed's endpoints too.

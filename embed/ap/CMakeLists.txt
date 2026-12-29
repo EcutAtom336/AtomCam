@@ -23,7 +23,7 @@ set(srcs
     ap_main.c lcd_display.c ui_port.c keypad.c bsp_audio.c bsp_font.c "${app_dir}/player_ui.c"
     gc2145_port.c "${gc2145_dir}/gc2145.c" bsp_camera.c dvp_stream.c bsp_photo.c photo_jpeg.c photo_id.c photo_job.c
     bsp_video.c bsp_video_player.c video_file.c video_audio.c
-    storage.c storage_bench.c usb_bench.c usb_control.c usb_storage.c update.c update_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
+    storage.c storage_bench.c usb_bench.c usb_control.c usb_log.c usb_storage.c update.c update_storage.c bsp_storage.c bsp_settings.c ${fatfs_srcs}
     ${ATOMCAM_APP_CORE} ${ATOMCAM_APP_FEATURES} "${app_dir}/gallery_media.c"
 )
 set(priv_req bk_audio_player easy_flash media_service multimedia media_utils lvgl
