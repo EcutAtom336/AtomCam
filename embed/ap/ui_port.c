@@ -29,6 +29,7 @@
 #include "usb_control.h"
 #include "update.h"
 #include "lcd_display.h"
+#include "lcd_damage.h"
 #include "storage.h"
 #include "storage_bench.h"
 
@@ -111,6 +112,7 @@ static bool frame_dirty;
 static struct {
     frame_buffer_t *frame;
     beken_semaphore_t available;
+    lcd_damage_t stale; /* UI task only, including while the LCD owns frame. */
 } slots[LCD_BUFFER_COUNT];
 
 /* The MCU controller retains the current frame until its replacement is
@@ -128,29 +130,15 @@ static bk_err_t release_frame(void *frame)
 
 static void lvgl_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
-    LV_UNUSED(area);
     LV_UNUSED(pixels);
+    /* DIRECT reports each invalidated area, not just the last one. */
+    for (unsigned i = 0; i < LCD_BUFFER_COUNT; ++i)
+        lcd_damage_add(&slots[i].stale, area->x1, area->y1, area->x2, area->y2);
     if (lv_display_flush_is_last(display)) {
         frame_dirty = true;
     }
     /* LVGL owns its own draw buffer; LCD DMA never reads it. */
     lv_display_flush_ready(display);
-}
-
-/* Reproduce MADCTL=0xA0 (MY|MV) in RAM: landscape (x,y) becomes
- * native (y,319-x). Tile the transpose for locality on both PSRAM buffers. */
-static void copy_native(uint16_t *dst, const uint16_t *src)
-{
-    enum { W = 320, H = 240, TILE = 16 };
-    for (unsigned y = 0; y < H; y += TILE) {
-        for (unsigned x = 0; x < W; x += TILE) {
-            for (unsigned i = 0; i < TILE; ++i) {
-                uint16_t *row = dst + (W - 1 - x - i) * H + y;
-                for (unsigned j = 0; j < TILE; ++j)
-                    row[j] = src[(y + j) * W + x + i];
-            }
-        }
-    }
 }
 
 static void present_frame(void)
@@ -160,7 +148,7 @@ static void present_frame(void)
     for (unsigned i = 0; i < LCD_BUFFER_COUNT; ++i) {
         if (rtos_get_semaphore(&slots[i].available, BEKEN_NO_WAIT) != BK_OK) continue;
         frame_buffer_t *frame = slots[i].frame;
-        copy_native((uint16_t *)frame->frame, (const uint16_t *)draw_pixels);
+        copy_native((uint16_t *)frame->frame, (const uint16_t *)draw_pixels, &slots[i].stale);
 #if CONFIG_CACHE_ENABLE
         flush_dcache(frame->frame, frame_bytes);
 #endif
@@ -250,6 +238,7 @@ static void ui_task(beken_thread_arg_t arg)
     LV_UNUSED(arg);
     uint16_t width, height;
     if (atomcam_lcd_open(&lcd, &width, &height) != BK_OK) goto exit;
+    if (width != LCD_VIEW_WIDTH || height != LCD_VIEW_HEIGHT) goto fail_lcd;
 
     frame_bytes = (uint32_t)width * height * sizeof(uint16_t);
     draw_pixels = psram_zalloc(frame_bytes);
@@ -261,6 +250,7 @@ static void ui_task(beken_thread_arg_t arg)
         slots[i].frame->width = height;
         slots[i].frame->height = width;
         slots[i].frame->fmt = ATOMCAM_LCD_FRAME_FORMAT;
+        lcd_damage_add(&slots[i].stale, 0, 0, width - 1, height - 1);
         if (rtos_init_semaphore_ex(&slots[i].available, 1, 1) != BK_OK) goto fail_lcd;
     }
 
