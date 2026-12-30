@@ -15,7 +15,7 @@ V12 在四边增加分段止口。前壳凸边高 1.2 mm，后壳槽深 1.5 mm�
 | 快门键帽 | [STL](AtomCam_v12_Shutter.stl) | [STEP](AtomCam_v12_Shutter.step) |
 | 五向键帽 | [STL](AtomCam_v12_NavigationCap.stl) | [STEP](AtomCam_v12_NavigationCap.step) |
 
-[建模宏](AtomCam_v12.FCMacro) 用于在 PCB 装配中重建零件，不是切片文件。宏不会自动保存或导出。旧版文件仅供对照，尤其不要沿用 V10 卡扣侧的 M3×16 螺丝。
+[建模宏](AtomCam_v12.FCMacro) 用于在 PCB 装配中重建零件，不是切片文件。宏不会自动保存或导出。本目录只保留当前版本，旧版可从 Git 历史查阅。不要沿用 V10 卡扣侧的 M3×16 螺丝。
 
 ## 紧固件与装配
 
