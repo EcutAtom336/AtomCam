@@ -49,7 +49,7 @@ cmake --build sim/build -j
 另行准备 `bk_avdk_smp` SDK（`release/v3.1.1.9`）。项目默认从仓库同级的 `armino/bk_avdk_smp` 查找 SDK；如果 SDK 位于其他目录，请在构建前设置 `export SDK_DIR=/实际路径/bk_avdk_smp`。环境安装脚本面向 x86_64 Linux，需要基础构建工具和 `python3-venv`，请以普通用户运行。
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init --recursive  # 使用下方脚本生成的源码 ZIP 时跳过此步
 ./embed/armino_env_setup_venv.sh
 ./embed/build_bk7258.sh
 ```
@@ -64,6 +64,21 @@ git submodule update --init --recursive
 使用 `embed/flash_bk7258.sh` 时，请通过 `--port` 或 `PORT` 指定自己设备的串口。脚本不会自动选择设备；先加 `--dry-run` 核对目标串口和镜像。
 
 首次开机等硬件检测完成后，短按快门进入主页，再短按一次进入相机。拍摄和回放的按键说明见[操作说明](docs/操作说明.md)。请等保存完成后再关机或拔卡。
+
+## 打包源码 ZIP
+
+在 Git 仓库中用 Python 3 和 Git 运行，无需先编译：
+
+```sh
+git submodule update --init --recursive       # 首次打包前准备子模块
+python3 tools/package_source.py               # 工作区：包含已跟踪文件的未提交修改
+python3 tools/package_source.py HEAD          # 最近一次提交
+python3 tools/package_source.py preview-v1.0  # 指定标签，也可传分支或提交号
+```
+
+默认输出到 `dist/`，例如 `dist/AtomCam-preview-v1.0-source.zip`，可用 `-o 目录` 更改输出位置。脚本打包整个仓库的已跟踪文件，包括 `3d/`、`hw/`、规格书和样片，不按目录或扩展名过滤。默认读取工作区，不包含未跟踪文件；指定版本时只读取该提交及其锁定的子模块版本。两种方式都会展开子模块，解压后无需再初始化。
+
+对外分发前，请按[第三方许可与发布检查](THIRD_PARTY_NOTICES.md)核对规格书和模型等资料的分发权限。
 
 ## 目录与设计资料
 

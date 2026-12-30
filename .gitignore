@@ -8,6 +8,9 @@ bk_flash_dev_*.log
 *.FCBak
 *.FCStd[0-9]*
 
+# 源码发布包
+/dist/
+
 # AtomCam 模拟器构建与本地磁盘
 /sim/build/
 /sim/.deps/
